@@ -1,50 +1,47 @@
-# Welcome to your Expo app 👋
+# PDF Studio (DarkModePDF)
 
-This is an [Expo](https://expo.dev) project created with [`create-expo-app`](https://www.npmjs.com/package/create-expo-app).
+多機能なPDFユーティリティアプリです。PDFのスマートダークモード変換、パスワード保護・解除、結合、ページ抽出、ページ回転などを端末ローカルで高速に実行できます。
 
-## Get started
+---
 
-1. Install dependencies
+## 📱 最新版 APK のダウンロード（Android実機インストール用）
 
-   ```bash
-   npm install
-   ```
+以下のリンクをスマートフォンのブラウザでタップすると、直接最新のAPKファイルをダウンロードしてインストールできます：
 
-2. Start the app
+👉 **[PDFStudio-latest-arm64.apk をダウンロード (約43MB)](https://github.com/g0083/DarkModePDF/raw/main/releases/PDFStudio-latest-arm64.apk)**
 
-   ```bash
-   npx expo start
-   ```
+> [!NOTE]
+> - 対応端末: Android 7.0 (API 24) 以上（Pixel, Galaxy, Xperia, AQUOS, Xiaomi, OPPO等の現代のAndroid端末全般・arm64-v8a対応）
+> - 初回インストール時は「提供元不明のアプリのインストールを許可」を有効にしてください。
 
-In the output, you'll find options to open the app in a
+---
 
-- [development build](https://docs.expo.dev/develop/development-builds/introduction/)
-- [Android emulator](https://docs.expo.dev/workflow/android-studio-emulator/)
-- [iOS simulator](https://docs.expo.dev/workflow/ios-simulator/)
-- [Expo Go](https://expo.dev/go), a limited sandbox for trying out app development with Expo
+## ✨ 主な機能
 
-You can start developing by editing the files inside the **app** directory. This project uses [file-based routing](https://docs.expo.dev/router/introduction).
+- 🌙 **スマートダークモード変換**:
+  - 画像や図形の色を保持したまま、白背景を黒に、黒文字を白に美しく反転。
+  - 標準モード（すべて反転）、ラスタライズモードも選択可能。
+  - リアルタイムプレビュー対応。
+- ✂️ **ページ抽出（Split）**:
+  - PDF全ページのプレビューを見ながら、タップで抽出したいページを視覚的にチェック選択。
+  - すべて選択 / 選択解除のクイック操作。
+- 📑 **PDF結合（Merge）**:
+  - 複数のPDFを追加し、▲ ▼ ボタンで並び替えながら1つのPDFに統合。
+- 🔄 **ページ回転（Rotate）**:
+  - プレビューを見ながら90度単位で向きを回転。
+- 🔓 **パスワード解除（Unlock）**:
+  - パスワード保護されたPDFのセキュリティロックを解除。
+- 🔒 **パスワード保護（Protect）**:
+  - パスワードを設定して暗号化保存。
+- 🕒 **変換履歴 & 共有**:
+  - 変換済みファイルを履歴からワンタップで保存・共有。
 
-## Get a fresh project
+---
 
-When you're ready, run:
+## 🛠 技術スタック
 
-```bash
-npm run reset-project
-```
-
-This command will move the starter code to the **app-example** directory and create a blank **app** directory where you can start developing.
-
-## Learn more
-
-To learn more about developing your project with Expo, look at the following resources:
-
-- [Expo documentation](https://docs.expo.dev/): Learn fundamentals, or go into advanced topics with our [guides](https://docs.expo.dev/guides).
-- [Learn Expo tutorial](https://docs.expo.dev/tutorial/introduction/): Follow a step-by-step tutorial where you'll create a project that runs on Android, iOS, and the web.
-
-## Join the community
-
-Join our community of developers creating universal apps.
-
-- [Expo on GitHub](https://github.com/expo/expo): View our open source platform and contribute.
-- [Discord community](https://chat.expo.dev): Chat with Expo users and ask questions.
+- **React Native / Expo** (Expo Router, expo-file-system, expo-document-picker)
+- **TypeScript**
+- **pdf-lib** / **pako** (ローカルでのPDF解析・圧縮解除・再構築)
+- **react-native-pdf** (リアルタイムプレビュー)
+- **react-native-pdf-thumbnail** (サムネイル生成)
