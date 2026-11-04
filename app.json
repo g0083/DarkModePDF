@@ -1,0 +1,80 @@
+{
+  "expo": {
+    "name": "DarkModePDF - Convert & SAVE",
+    "slug": "pdf-dark-mode",
+    "version": "1.0.1",
+    "orientation": "portrait",
+    "icon": "./assets/images/new_app_icon.png",
+    "scheme": "pdfdarkmode",
+    "userInterfaceStyle": "automatic",
+    "newArchEnabled": true,
+    "ios": {
+      "supportsTablet": true
+    },
+    "android": {
+      "adaptiveIcon": {
+        "backgroundColor": "#1E1E1E",
+        "foregroundImage": "./assets/images/new_app_icon.png"
+      },
+      "edgeToEdgeEnabled": true,
+      "predictiveBackGestureEnabled": false,
+      "package": "com.anonymous.pdfdarkmode",
+      "versionCode": 3
+    },
+    "web": {
+      "output": "static",
+      "favicon": "./assets/images/favicon.png"
+    },
+    "plugins": [
+      "expo-router",
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/images/splash-icon.png",
+          "imageWidth": 200,
+          "resizeMode": "contain",
+          "backgroundColor": "#ffffff",
+          "dark": {
+            "backgroundColor": "#000000"
+          }
+        }
+      ],
+      "expo-localization",
+      "expo-asset",
+      [
+        "react-native-google-mobile-ads",
+        {
+          "androidAppId": "ca-app-pub-9543327719024469~5018259399",
+          "iosAppId": "ca-app-pub-3940256099942544~1458002511"
+        }
+      ],
+      [
+        "expo-share-intent",
+        {
+          "android": {
+            "intentFilters": [
+              {
+                "action": "android.intent.action.VIEW",
+                "data": {
+                  "scheme": "content",
+                  "mimeType": "application/pdf"
+                }
+              },
+              {
+                "action": "android.intent.action.SEND",
+                "data": {
+                  "mimeType": "application/pdf"
+                }
+              }
+            ]
+          },
+          "ios": {}
+        }
+      ]
+    ],
+    "experiments": {
+      "typedRoutes": true,
+      "reactCompiler": true
+    }
+  }
+}
