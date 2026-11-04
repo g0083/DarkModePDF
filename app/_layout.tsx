@@ -17,6 +17,7 @@ export default function RootLayout() {
     <ThemeProvider value={colorScheme === 'dark' ? DarkTheme : DefaultTheme}>
       <Stack>
         <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+        <Stack.Screen name="tool" options={{ headerShown: false }} />
         <Stack.Screen name="result" options={{ headerShown: true, title: 'Result' }} />
         <Stack.Screen name="batch-result" options={{ headerShown: true, title: 'Batch Result' }} />
         <Stack.Screen name="modal" options={{ presentation: 'modal', title: 'Modal' }} />
