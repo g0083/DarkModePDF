@@ -1,35 +1,43 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Tabs } from 'expo-router';
 import React from 'react';
+import { Platform } from 'react-native';
 
 import { HapticTab } from '@/components/haptic-tab';
-import { IconSymbol } from '@/components/ui/icon-symbol';
-import { Colors } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useTranslation } from 'react-i18next';
 
 export default function TabLayout() {
-  const colorScheme = useColorScheme();
   const { t } = useTranslation();
 
   return (
     <Tabs
       screenOptions={{
-        tabBarActiveTintColor: Colors[colorScheme ?? 'light'].tint,
-        headerShown: true,
+        tabBarActiveTintColor: '#00D9FF',
+        tabBarInactiveTintColor: '#6B7280',
+        headerShown: false,
         tabBarButton: HapticTab,
-        headerStyle: {
-          backgroundColor: '#1E1E1E',
+        tabBarStyle: {
+          backgroundColor: '#12141A',
+          borderTopColor: '#1F2430',
+          borderTopWidth: 1,
+          height: Platform.OS === 'ios' ? 88 : 64,
+          paddingBottom: Platform.OS === 'ios' ? 28 : 10,
+          paddingTop: 8,
         },
-        headerTintColor: '#FFFFFF',
+        tabBarLabelStyle: {
+          fontSize: 11,
+          fontWeight: '600',
+        },
       }}>
       <Tabs.Screen
         name="index"
         options={{
           title: t('title'),
-          tabBarLabel: t('title'), // Optional: short label if needed
-          tabBarIcon: ({ color }) => <IconSymbol size={28} name="house.fill" color={color} />,
-          // Removed headerRight settings button
+          tabBarLabel: t('title'),
+          tabBarIcon: ({ color, focused }) => (
+            <Ionicons size={22} name={focused ? 'document-text' : 'document-text-outline'} color={color} />
+          ),
         }}
       />
       <Tabs.Screen
@@ -37,8 +45,9 @@ export default function TabLayout() {
         options={{
           title: t('settingsTitle'),
           tabBarLabel: t('settingsTitle'),
-          tabBarIcon: ({ color }) => <Ionicons size={28} name="settings-sharp" color={color} />,
-          headerShown: false, // We use custom header in explore.tsx (SettingsScreen)
+          tabBarIcon: ({ color, focused }) => (
+            <Ionicons size={22} name={focused ? 'settings' : 'settings-outline'} color={color} />
+          ),
         }}
       />
     </Tabs>

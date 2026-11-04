@@ -3,7 +3,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as DocumentPicker from 'expo-document-picker';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useShareIntent } from 'expo-share-intent';
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
     ActivityIndicator,
@@ -17,6 +17,7 @@ import {
     TouchableOpacity,
     View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { LanguageSelector } from '../../components/LanguageSelector';
 import { PrivacyPolicyModal } from '../../components/PrivacyPolicyModal';
@@ -42,20 +43,24 @@ interface ToolItem {
     titleKey: string;
     descKey: string;
     color: string;
+    actionTextKey: string;
 }
 
 const TOOLS: ToolItem[] = [
-    { id: 'darkmode', icon: 'moon', titleKey: 'toolDarkMode', descKey: 'toolDarkModeDesc', color: '#6C5CE7' },
-    { id: 'unlock', icon: 'lock-open', titleKey: 'toolUnlock', descKey: 'toolUnlockDesc', color: '#00CEC9' },
-    { id: 'protect', icon: 'lock-closed', titleKey: 'toolProtect', descKey: 'toolProtectDesc', color: '#E17055' },
-    { id: 'merge', icon: 'documents', titleKey: 'toolMerge', descKey: 'toolMergeDesc', color: '#0984E3' },
-    { id: 'split', icon: 'cut', titleKey: 'toolSplit', descKey: 'toolSplitDesc', color: '#FD79A8' },
-    { id: 'rotate', icon: 'refresh', titleKey: 'toolRotate', descKey: 'toolRotateDesc', color: '#FDCB6E' },
+    { id: 'darkmode', icon: 'moon', titleKey: 'toolDarkMode', descKey: 'toolDarkModeDesc', color: '#6C5CE7', actionTextKey: 'convertButton' },
+    { id: 'unlock', icon: 'lock-open', titleKey: 'toolUnlock', descKey: 'toolUnlockDesc', color: '#00CEC9', actionTextKey: 'toolUnlock' },
+    { id: 'protect', icon: 'lock-closed', titleKey: 'toolProtect', descKey: 'toolProtectDesc', color: '#E17055', actionTextKey: 'toolProtect' },
+    { id: 'merge', icon: 'documents', titleKey: 'toolMerge', descKey: 'toolMergeDesc', color: '#0984E3', actionTextKey: 'toolMerge' },
+    { id: 'split', icon: 'cut', titleKey: 'toolSplit', descKey: 'toolSplitDesc', color: '#FD79A8', actionTextKey: 'toolSplit' },
+    { id: 'rotate', icon: 'refresh', titleKey: 'toolRotate', descKey: 'toolRotateDesc', color: '#FDCB6E', actionTextKey: 'toolRotate' },
 ];
 
 export default function HomeScreen() {
     const { t } = useTranslation();
     const router = useRouter();
+    const insets = useSafeAreaInsets();
+    const scrollRef = useRef<ScrollView>(null);
+    const toolScrollRef = useRef<ScrollView>(null);
 
     const params = useLocalSearchParams<{ sharedFileUri?: string; sharedFileName?: string }>();
     const { hasShareIntent, shareIntent, resetShareIntent } = useShareIntent({
@@ -73,6 +78,7 @@ export default function HomeScreen() {
     // Tool Specific States
     const [conversionMode, setConversionMode] = useState<'smart' | 'standard' | 'raster'>('smart');
     const [passwordInput, setPasswordInput] = useState<string>('');
+    const [showPassword, setShowPassword] = useState<boolean>(false);
     const [pageRangeInput, setPageRangeInput] = useState<string>('');
     const [rotationAngle, setRotationAngle] = useState<90 | 180 | 270>(90);
 
@@ -154,7 +160,6 @@ export default function HomeScreen() {
             setIsFirstLaunch(true);
             setShowLanguageModal(true);
         } else {
-            // Ensure flag is persisted so it won't ask again
             if (hasLaunchedV2 !== 'true') {
                 await AsyncStorage.setItem(HAS_LAUNCHED_KEY, 'true');
             }
@@ -213,6 +218,8 @@ export default function HomeScreen() {
             updateOutputFilename(selectedFiles[0].name, tool);
         }
         setStatus('');
+        // Smooth scroll to top when changing tool so user never gets lost
+        scrollRef.current?.scrollTo({ y: 0, animated: true });
     };
 
     const pickDocument = async () => {
@@ -279,7 +286,6 @@ export default function HomeScreen() {
             switch (activeTool) {
                 case 'darkmode':
                     if (selectedFiles.length > 1) {
-                        // Batch Dark Mode
                         await executeBatchDarkMode();
                         return;
                     }
@@ -409,6 +415,15 @@ export default function HomeScreen() {
         }, 100);
     };
 
+    const currentTool = TOOLS.find(t => t.id === activeTool) || TOOLS[0];
+
+    const getExecuteButtonLabel = () => {
+        if (selectedFiles.length > 1 && activeTool === 'darkmode') {
+            return t('convertAll', { count: selectedFiles.length });
+        }
+        return t(currentTool.actionTextKey) || t('executeTool');
+    };
+
     return (
         <View style={styles.container}>
             <LanguageSelector
@@ -427,160 +442,266 @@ export default function HomeScreen() {
                 style={{ flex: 1 }}
                 behavior={Platform.OS === 'ios' ? 'padding' : undefined}
             >
-                <ScrollView
-                    contentContainerStyle={styles.scrollContent}
-                    keyboardShouldPersistTaps="handled"
-                    automaticallyAdjustKeyboardInsets={true}
-                    showsVerticalScrollIndicator={false}
-                >
-                {/* Dashboard Header */}
-                <View style={styles.header}>
-                    <View style={styles.headerBadge}>
-                        <Ionicons name="sparkles" size={14} color="#00D9FF" />
-                        <Text style={styles.headerBadgeText}>PDF Studio</Text>
+                {/* Modern App Header */}
+                <View style={[styles.topHeader, { paddingTop: Math.max(insets.top, 16) }]}>
+                    <View style={styles.topHeaderLeft}>
+                        <View style={styles.brandIconWrapper}>
+                            <Ionicons name="sparkles" size={16} color="#00D9FF" />
+                        </View>
+                        <View>
+                            <Text style={styles.brandTitle}>PDF Studio</Text>
+                            <Text style={styles.brandSubtitle}>{t(currentTool.titleKey)}</Text>
+                        </View>
                     </View>
-                    <Text style={styles.headerTitle}>{t('appHeaderTitle')}</Text>
-                    <Text style={styles.headerSubtitle}>{t('appHeaderSubtitle')}</Text>
+                    <TouchableOpacity
+                        style={styles.headerIconButton}
+                        onPress={() => router.push('/explore')}
+                        activeOpacity={0.7}
+                    >
+                        <Ionicons name="settings-outline" size={20} color="#94A3B8" />
+                    </TouchableOpacity>
                 </View>
 
-                {/* Toolbox Grid */}
-                <View style={styles.toolboxContainer}>
-                    <Text style={styles.sectionTitle}>Tools</Text>
-                    <View style={styles.toolboxGrid}>
+                {/* Horizontal Tool Selector Bar */}
+                <View style={styles.toolBarWrapper}>
+                    <ScrollView
+                        ref={toolScrollRef}
+                        horizontal
+                        showsHorizontalScrollIndicator={false}
+                        contentContainerStyle={styles.toolBarScroll}
+                    >
                         {TOOLS.map((tool) => {
                             const isSelected = activeTool === tool.id;
                             return (
                                 <TouchableOpacity
                                     key={tool.id}
                                     style={[
-                                        styles.toolCard,
-                                        isSelected && styles.toolCardActive,
-                                        isSelected && { borderColor: tool.color }
+                                        styles.toolPill,
+                                        isSelected && {
+                                            backgroundColor: tool.color,
+                                            borderColor: tool.color,
+                                        }
                                     ]}
                                     onPress={() => handleSelectTool(tool.id)}
-                                    activeOpacity={0.8}
+                                    activeOpacity={0.75}
                                 >
-                                    <View style={[styles.toolIconWrapper, { backgroundColor: tool.color + '22' }]}>
-                                        <Ionicons name={tool.icon} size={24} color={tool.color} />
-                                    </View>
-                                    <Text style={[styles.toolTitle, isSelected && { color: tool.color }]}>
+                                    <Ionicons
+                                        name={tool.icon}
+                                        size={17}
+                                        color={isSelected ? '#FFFFFF' : '#94A3B8'}
+                                    />
+                                    <Text style={[
+                                        styles.toolPillText,
+                                        isSelected && styles.toolPillTextActive
+                                    ]}>
                                         {t(tool.titleKey)}
-                                    </Text>
-                                    <Text style={styles.toolDesc} numberOfLines={2}>
-                                        {t(tool.descKey)}
                                     </Text>
                                 </TouchableOpacity>
                             );
                         })}
-                    </View>
+                    </ScrollView>
                 </View>
 
-                {/* Selected Tool Configuration Card */}
-                <View style={styles.configCard}>
-                    <View style={styles.configHeader}>
-                        <View style={[styles.activeIndicator, { backgroundColor: TOOLS.find(t => t.id === activeTool)?.color }]} />
-                        <Text style={styles.configTitle}>
-                            {t(TOOLS.find(t => t.id === activeTool)?.titleKey || '')}
-                        </Text>
+                {/* Main Workspace (Directly accessible without deep scrolling) */}
+                <ScrollView
+                    ref={scrollRef}
+                    contentContainerStyle={styles.scrollContent}
+                    keyboardShouldPersistTaps="handled"
+                    automaticallyAdjustKeyboardInsets={true}
+                    showsVerticalScrollIndicator={false}
+                >
+                    {/* Tool Description Bar */}
+                    <View style={styles.toolDescBar}>
+                        <View style={[styles.toolDescDot, { backgroundColor: currentTool.color }]} />
+                        <Text style={styles.toolDescText}>{t(currentTool.descKey)}</Text>
                     </View>
 
-                    {/* File Picker Section */}
-                    <TouchableOpacity style={[styles.pickerButton, isProcessing && { opacity: 0.5 }]} onPress={pickDocument} disabled={isProcessing}>
-                        <Ionicons name="document-attach-outline" size={24} color="#00D9FF" />
-                        <Text style={styles.pickerButtonText}>
+                    {/* File Picker Zone */}
+                    <TouchableOpacity
+                        style={[
+                            styles.dropZone,
+                            selectedFiles.length > 0 && styles.dropZoneSelected,
+                            isProcessing && { opacity: 0.6 }
+                        ]}
+                        onPress={pickDocument}
+                        disabled={isProcessing}
+                        activeOpacity={0.8}
+                    >
+                        <View style={[styles.dropZoneIcon, { backgroundColor: currentTool.color + '20' }]}>
+                            <Ionicons
+                                name={selectedFiles.length > 0 ? 'document-text' : 'cloud-upload-outline'}
+                                size={32}
+                                color={currentTool.color}
+                            />
+                        </View>
+                        <Text style={styles.dropZoneTitle}>
                             {selectedFiles.length > 0
-                                ? (activeTool === 'merge' ? t('addMorePdf') : 'Change PDF File')
+                                ? (activeTool === 'merge' ? t('addMorePdf') : t('selectedFile'))
                                 : (activeTool === 'merge' ? t('selectPdfMulti') : t('selectPdf'))}
+                        </Text>
+                        <Text style={styles.dropZoneSub}>
+                            {selectedFiles.length > 0
+                                ? (activeTool === 'merge' ? 'タップしてファイルを追加' : '別のファイルを選択するにはタップ')
+                                : '端末内のPDFファイルをタップして選択'}
                         </Text>
                     </TouchableOpacity>
 
                     {/* Selected Files List */}
                     {selectedFiles.length > 0 && (
-                        <View style={styles.filesList}>
+                        <View style={styles.selectedFilesContainer}>
                             {selectedFiles.map((file, idx) => (
-                                <View key={idx} style={styles.fileItem}>
-                                    <Ionicons name="document-text" size={20} color="#00D9FF" />
-                                    <Text style={styles.fileName} numberOfLines={1}>{file.name}</Text>
-                                    <TouchableOpacity onPress={() => removeFile(idx)} style={styles.removeBtn}>
-                                        <Ionicons name="close-circle" size={20} color="#FF6B6B" />
+                                <View key={idx} style={styles.fileRow}>
+                                    <View style={styles.fileRowLeft}>
+                                        <View style={styles.fileBadge}>
+                                            <Ionicons name="document-text-outline" size={18} color="#00D9FF" />
+                                        </View>
+                                        <View style={styles.fileMeta}>
+                                            <Text style={styles.fileRowName} numberOfLines={1}>
+                                                {file.name}
+                                            </Text>
+                                            {file.size != null && file.size > 0 && (
+                                                <Text style={styles.fileRowSize}>
+                                                    {(file.size / (1024 * 1024)).toFixed(2)} MB
+                                                </Text>
+                                            )}
+                                        </View>
+                                    </View>
+                                    <TouchableOpacity
+                                        onPress={() => removeFile(idx)}
+                                        style={styles.fileRemoveBtn}
+                                        hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                                    >
+                                        <Ionicons name="close" size={18} color="#94A3B8" />
                                     </TouchableOpacity>
                                 </View>
                             ))}
                         </View>
                     )}
 
-                    {/* Tool Specific Options */}
+                    {/* Tool Specific Options Section */}
                     {activeTool === 'darkmode' && (
-                        <View style={styles.optionSection}>
-                            <Text style={styles.optionLabel}>{t('conversionMode')}</Text>
-                            <View style={styles.modeRow}>
+                        <View style={styles.optionsBlock}>
+                            <Text style={styles.sectionHeading}>{t('conversionMode')}</Text>
+                            <View style={styles.segmentedControl}>
                                 <TouchableOpacity
-                                    style={[styles.modeChip, conversionMode === 'smart' && styles.modeChipActive]}
+                                    style={[
+                                        styles.segmentItem,
+                                        conversionMode === 'smart' && styles.segmentItemActive
+                                    ]}
                                     onPress={() => setConversionMode('smart')}
+                                    activeOpacity={0.8}
                                 >
-                                    <Text style={[styles.modeChipText, conversionMode === 'smart' && styles.modeChipTextActive]}>
+                                    <Text style={[
+                                        styles.segmentText,
+                                        conversionMode === 'smart' && styles.segmentTextActive
+                                    ]}>
                                         {t('modeSmart').split('(')[0].trim()}
                                     </Text>
                                 </TouchableOpacity>
                                 <TouchableOpacity
-                                    style={[styles.modeChip, conversionMode === 'standard' && styles.modeChipActive]}
+                                    style={[
+                                        styles.segmentItem,
+                                        conversionMode === 'standard' && styles.segmentItemActive
+                                    ]}
                                     onPress={() => setConversionMode('standard')}
+                                    activeOpacity={0.8}
                                 >
-                                    <Text style={[styles.modeChipText, conversionMode === 'standard' && styles.modeChipTextActive]}>
+                                    <Text style={[
+                                        styles.segmentText,
+                                        conversionMode === 'standard' && styles.segmentTextActive
+                                    ]}>
                                         {t('modeStandard').split('(')[0].trim()}
                                     </Text>
                                 </TouchableOpacity>
                                 <TouchableOpacity
-                                    style={[styles.modeChip, conversionMode === 'raster' && styles.modeChipActive]}
+                                    style={[
+                                        styles.segmentItem,
+                                        conversionMode === 'raster' && styles.segmentItemActive
+                                    ]}
                                     onPress={() => setConversionMode('raster')}
+                                    activeOpacity={0.8}
                                 >
-                                    <Text style={[styles.modeChipText, conversionMode === 'raster' && styles.modeChipTextActive]}>
+                                    <Text style={[
+                                        styles.segmentText,
+                                        conversionMode === 'raster' && styles.segmentTextActive
+                                    ]}>
                                         {t('modeRaster').split('(')[0].trim()}
                                     </Text>
+                                </TouchableOpacity>
+                            </View>
+                            <Text style={styles.fieldHint}>
+                                {conversionMode === 'smart'
+                                    ? t('modeSmartHint')
+                                    : conversionMode === 'standard'
+                                        ? t('modeStandardHint')
+                                        : t('modeRasterHint')}
+                            </Text>
+                        </View>
+                    )}
+
+                    {(activeTool === 'unlock' || activeTool === 'protect') && (
+                        <View style={styles.optionsBlock}>
+                            <Text style={styles.sectionHeading}>{t('passwordLabel')}</Text>
+                            <View style={styles.inputWithIcon}>
+                                <Ionicons name="key-outline" size={18} color="#64748B" style={{ marginRight: 10 }} />
+                                <TextInput
+                                    style={styles.inputInner}
+                                    value={passwordInput}
+                                    onChangeText={setPasswordInput}
+                                    placeholder={t('passwordPlaceholder')}
+                                    placeholderTextColor="#64748B"
+                                    secureTextEntry={!showPassword}
+                                    autoCapitalize="none"
+                                />
+                                <TouchableOpacity
+                                    onPress={() => setShowPassword(!showPassword)}
+                                    style={{ padding: 4 }}
+                                >
+                                    <Ionicons
+                                        name={showPassword ? 'eye-off-outline' : 'eye-outline'}
+                                        size={20}
+                                        color="#64748B"
+                                    />
                                 </TouchableOpacity>
                             </View>
                         </View>
                     )}
 
-                    {(activeTool === 'unlock' || activeTool === 'protect') && (
-                        <View style={styles.optionSection}>
-                            <Text style={styles.optionLabel}>{t('passwordLabel')}</Text>
-                            <TextInput
-                                style={styles.textInput}
-                                value={passwordInput}
-                                onChangeText={setPasswordInput}
-                                placeholder={t('passwordPlaceholder')}
-                                placeholderTextColor="#666"
-                                secureTextEntry
-                            />
-                        </View>
-                    )}
-
                     {activeTool === 'split' && (
-                        <View style={styles.optionSection}>
-                            <Text style={styles.optionLabel}>{t('pageRangeLabel')}</Text>
-                            <TextInput
-                                style={styles.textInput}
-                                value={pageRangeInput}
-                                onChangeText={setPageRangeInput}
-                                placeholder={t('pageRangePlaceholder')}
-                                placeholderTextColor="#666"
-                            />
-                            <Text style={styles.hintText}>{t('pageRangeHint')}</Text>
+                        <View style={styles.optionsBlock}>
+                            <Text style={styles.sectionHeading}>{t('pageRangeLabel')}</Text>
+                            <View style={styles.inputWithIcon}>
+                                <Ionicons name="cut-outline" size={18} color="#64748B" style={{ marginRight: 10 }} />
+                                <TextInput
+                                    style={styles.inputInner}
+                                    value={pageRangeInput}
+                                    onChangeText={setPageRangeInput}
+                                    placeholder={t('pageRangePlaceholder')}
+                                    placeholderTextColor="#64748B"
+                                />
+                            </View>
+                            <Text style={styles.fieldHint}>{t('pageRangeHint')}</Text>
                         </View>
                     )}
 
                     {activeTool === 'rotate' && (
-                        <View style={styles.optionSection}>
-                            <Text style={styles.optionLabel}>{t('rotationLabel')}</Text>
-                            <View style={styles.modeRow}>
+                        <View style={styles.optionsBlock}>
+                            <Text style={styles.sectionHeading}>{t('rotationLabel')}</Text>
+                            <View style={styles.segmentedControl}>
                                 {[90, 180, 270].map((deg) => (
                                     <TouchableOpacity
                                         key={deg}
-                                        style={[styles.modeChip, rotationAngle === deg && styles.modeChipActive]}
+                                        style={[
+                                            styles.segmentItem,
+                                            rotationAngle === deg && styles.segmentItemActive
+                                        ]}
                                         onPress={() => setRotationAngle(deg as any)}
+                                        activeOpacity={0.8}
                                     >
-                                        <Text style={[styles.modeChipText, rotationAngle === deg && styles.modeChipTextActive]}>
+                                        <Text style={[
+                                            styles.segmentText,
+                                            rotationAngle === deg && styles.segmentTextActive
+                                        ]}>
                                             +{deg}°
                                         </Text>
                                     </TouchableOpacity>
@@ -589,44 +710,51 @@ export default function HomeScreen() {
                         </View>
                     )}
 
-                    {/* Output Filename */}
-                    {selectedFiles.length > 0 && (
-                        <View style={styles.optionSection}>
-                            <Text style={styles.optionLabel}>{t('outputFilename')}</Text>
+                    {/* Output Filename Configuration */}
+                    <View style={styles.optionsBlock}>
+                        <Text style={styles.sectionHeading}>{t('outputFilename')}</Text>
+                        <View style={styles.inputWithIcon}>
+                            <Ionicons name="pencil-outline" size={18} color="#64748B" style={{ marginRight: 10 }} />
                             <TextInput
-                                style={styles.textInput}
+                                style={styles.inputInner}
                                 value={outputFilename}
                                 onChangeText={setOutputFilename}
                                 placeholder="output.pdf"
-                                placeholderTextColor="#666"
-                                returnKeyType="done"
-                                blurOnSubmit={true}
+                                placeholderTextColor="#64748B"
+                                autoCapitalize="none"
                             />
                         </View>
-                    )}
+                    </View>
 
-                    {/* Execute Action Button */}
+                    {/* Execution Action Button */}
                     <TouchableOpacity
                         style={[
-                            styles.executeButton,
-                            (selectedFiles.length === 0 || isProcessing) && styles.executeButtonDisabled
+                            styles.primaryButton,
+                            { backgroundColor: currentTool.color },
+                            (selectedFiles.length === 0 || isProcessing) && styles.primaryButtonDisabled
                         ]}
                         onPress={handleExecute}
                         disabled={selectedFiles.length === 0 || isProcessing}
+                        activeOpacity={0.85}
                     >
                         {isProcessing ? (
                             <View style={styles.processingRow}>
-                                <ActivityIndicator color="#FFFFFF" size="small" />
-                                <Text style={styles.executeButtonText}>{t('processing')}</Text>
+                                <ActivityIndicator size="small" color="#FFFFFF" />
+                                <Text style={styles.primaryButtonText}>{status || t('processing')}</Text>
                             </View>
                         ) : (
-                            <Text style={styles.executeButtonText}>{t('executeTool')}</Text>
+                            <View style={styles.processingRow}>
+                                <Ionicons name={currentTool.icon} size={20} color="#FFFFFF" />
+                                <Text style={styles.primaryButtonText}>
+                                    {getExecuteButtonLabel()}
+                                </Text>
+                            </View>
                         )}
                     </TouchableOpacity>
 
-                    {status ? <Text style={styles.statusText}>{status}</Text> : null}
-                </View>
-                <View style={{ height: 60 }} />
+                    {status ? <Text style={styles.statusLabel}>{status}</Text> : null}
+
+                    <View style={{ height: 40 }} />
                 </ScrollView>
             </KeyboardAvoidingView>
         </View>
@@ -636,232 +764,276 @@ export default function HomeScreen() {
 const styles = StyleSheet.create({
     container: {
         flex: 1,
-        backgroundColor: '#0F1117',
+        backgroundColor: '#0E1117',
     },
-    scrollContent: {
-        paddingTop: 50,
-        paddingHorizontal: 20,
-        paddingBottom: 150,
-    },
-    header: {
-        marginBottom: 25,
-    },
-    headerBadge: {
+    topHeader: {
         flexDirection: 'row',
         alignItems: 'center',
-        gap: 6,
-        backgroundColor: 'rgba(0, 217, 255, 0.1)',
-        paddingHorizontal: 10,
-        paddingVertical: 4,
-        borderRadius: 20,
-        alignSelf: 'flex-start',
-        marginBottom: 8,
+        justifyContent: 'space-between',
+        paddingHorizontal: 20,
+        paddingBottom: 14,
+        backgroundColor: '#0E1117',
     },
-    headerBadgeText: {
-        color: '#00D9FF',
-        fontSize: 12,
-        fontWeight: 'bold',
-        textTransform: 'uppercase',
-        letterSpacing: 0.5,
+    topHeaderLeft: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 12,
     },
-    headerTitle: {
-        fontSize: 28,
+    brandIconWrapper: {
+        width: 36,
+        height: 36,
+        borderRadius: 10,
+        backgroundColor: '#161B26',
+        justifyContent: 'center',
+        alignItems: 'center',
+    },
+    brandTitle: {
+        fontSize: 18,
         fontWeight: '800',
         color: '#FFFFFF',
-        letterSpacing: -0.5,
+        letterSpacing: -0.3,
     },
-    headerSubtitle: {
-        fontSize: 14,
-        color: '#8E9BAE',
-        marginTop: 4,
+    brandSubtitle: {
+        fontSize: 12,
+        color: '#64748B',
+        marginTop: 1,
+        fontWeight: '500',
     },
-    toolboxContainer: {
-        marginBottom: 25,
+    headerIconButton: {
+        width: 38,
+        height: 38,
+        borderRadius: 19,
+        backgroundColor: '#161B26',
+        justifyContent: 'center',
+        alignItems: 'center',
     },
-    sectionTitle: {
-        fontSize: 13,
-        fontWeight: '700',
-        color: '#636E72',
-        textTransform: 'uppercase',
-        letterSpacing: 1,
-        marginBottom: 12,
+    toolBarWrapper: {
+        borderBottomWidth: 1,
+        borderBottomColor: '#1A1F2C',
+        paddingBottom: 12,
+        backgroundColor: '#0E1117',
     },
-    toolboxGrid: {
+    toolBarScroll: {
+        paddingHorizontal: 16,
+        gap: 8,
+    },
+    toolPill: {
         flexDirection: 'row',
-        flexWrap: 'wrap',
-        gap: 12,
-        justifyContent: 'space-between',
+        alignItems: 'center',
+        gap: 7,
+        paddingHorizontal: 14,
+        paddingVertical: 9,
+        borderRadius: 20,
+        backgroundColor: '#161B26',
+        borderWidth: 1,
+        borderColor: '#232938',
     },
-    toolCard: {
-        width: '48%',
-        backgroundColor: '#1A1D26',
+    toolPillText: {
+        fontSize: 13,
+        fontWeight: '600',
+        color: '#94A3B8',
+    },
+    toolPillTextActive: {
+        color: '#FFFFFF',
+        fontWeight: '700',
+    },
+    scrollContent: {
+        paddingHorizontal: 16,
+        paddingTop: 16,
+        paddingBottom: 40,
+    },
+    toolDescBar: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 8,
+        marginBottom: 16,
+        paddingHorizontal: 4,
+    },
+    toolDescDot: {
+        width: 6,
+        height: 6,
+        borderRadius: 3,
+    },
+    toolDescText: {
+        fontSize: 13,
+        color: '#94A3B8',
+        lineHeight: 18,
+    },
+    dropZone: {
+        backgroundColor: '#151922',
         borderRadius: 16,
-        padding: 16,
+        paddingVertical: 28,
+        paddingHorizontal: 20,
+        alignItems: 'center',
+        justifyContent: 'center',
         borderWidth: 1.5,
-        borderColor: '#242A38',
+        borderColor: '#232938',
+        borderStyle: 'dashed',
+        marginBottom: 16,
     },
-    toolCardActive: {
-        backgroundColor: '#1E2330',
-        borderWidth: 1.5,
+    dropZoneSelected: {
+        borderColor: '#2D3748',
+        borderStyle: 'solid',
+        paddingVertical: 18,
     },
-    toolIconWrapper: {
-        width: 44,
-        height: 44,
-        borderRadius: 12,
+    dropZoneIcon: {
+        width: 56,
+        height: 56,
+        borderRadius: 28,
         justifyContent: 'center',
         alignItems: 'center',
         marginBottom: 10,
     },
-    toolTitle: {
+    dropZoneTitle: {
         fontSize: 15,
         fontWeight: '700',
         color: '#FFFFFF',
         marginBottom: 4,
     },
-    toolDesc: {
+    dropZoneSub: {
+        fontSize: 12,
+        color: '#64748B',
+    },
+    selectedFilesContainer: {
+        gap: 8,
+        marginBottom: 16,
+    },
+    fileRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        backgroundColor: '#151922',
+        borderRadius: 12,
+        paddingHorizontal: 14,
+        paddingVertical: 12,
+        borderWidth: 1,
+        borderColor: '#232938',
+    },
+    fileRowLeft: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        flex: 1,
+        gap: 12,
+        marginRight: 10,
+    },
+    fileBadge: {
+        width: 32,
+        height: 32,
+        borderRadius: 8,
+        backgroundColor: '#1A2130',
+        justifyContent: 'center',
+        alignItems: 'center',
+    },
+    fileMeta: {
+        flex: 1,
+    },
+    fileRowName: {
+        color: '#F1F5F9',
+        fontSize: 14,
+        fontWeight: '600',
+    },
+    fileRowSize: {
+        color: '#64748B',
         fontSize: 11,
-        color: '#8E9BAE',
+        marginTop: 2,
+    },
+    fileRemoveBtn: {
+        padding: 4,
+    },
+    optionsBlock: {
+        marginBottom: 16,
+    },
+    sectionHeading: {
+        fontSize: 12,
+        fontWeight: '700',
+        color: '#94A3B8',
+        textTransform: 'uppercase',
+        letterSpacing: 0.8,
+        marginBottom: 8,
+        marginLeft: 2,
+    },
+    segmentedControl: {
+        flexDirection: 'row',
+        backgroundColor: '#151922',
+        borderRadius: 12,
+        padding: 4,
+        borderWidth: 1,
+        borderColor: '#232938',
+        gap: 4,
+    },
+    segmentItem: {
+        flex: 1,
+        paddingVertical: 10,
+        borderRadius: 8,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    segmentItemActive: {
+        backgroundColor: '#242D3D',
+    },
+    segmentText: {
+        fontSize: 13,
+        fontWeight: '600',
+        color: '#64748B',
+    },
+    segmentTextActive: {
+        color: '#00D9FF',
+        fontWeight: '700',
+    },
+    fieldHint: {
+        fontSize: 11,
+        color: '#64748B',
+        marginTop: 6,
+        marginLeft: 4,
         lineHeight: 15,
     },
-    configCard: {
-        backgroundColor: '#1A1D26',
-        borderRadius: 20,
-        padding: 20,
-        borderWidth: 1,
-        borderColor: '#242A38',
-    },
-    configHeader: {
+    inputWithIcon: {
         flexDirection: 'row',
         alignItems: 'center',
-        gap: 10,
-        marginBottom: 16,
-    },
-    activeIndicator: {
-        width: 8,
-        height: 8,
-        borderRadius: 4,
-    },
-    configTitle: {
-        fontSize: 18,
-        fontWeight: '700',
-        color: '#FFFFFF',
-    },
-    pickerButton: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        justifyContent: 'center',
-        gap: 10,
-        backgroundColor: '#242A38',
-        paddingVertical: 14,
-        paddingHorizontal: 20,
-        borderRadius: 14,
-        borderWidth: 1,
-        borderColor: '#2D3545',
-        borderStyle: 'dashed',
-        marginBottom: 14,
-    },
-    pickerButtonText: {
-        color: '#00D9FF',
-        fontSize: 15,
-        fontWeight: '600',
-    },
-    filesList: {
-        gap: 8,
-        marginBottom: 16,
-    },
-    fileItem: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        backgroundColor: '#12151D',
-        paddingVertical: 10,
-        paddingHorizontal: 14,
-        borderRadius: 10,
-        gap: 10,
-    },
-    fileName: {
-        flex: 1,
-        color: '#E0E6ED',
-        fontSize: 13,
-    },
-    removeBtn: {
-        padding: 2,
-    },
-    optionSection: {
-        marginTop: 14,
-    },
-    optionLabel: {
-        fontSize: 13,
-        fontWeight: '600',
-        color: '#8E9BAE',
-        marginBottom: 8,
-    },
-    modeRow: {
-        flexDirection: 'row',
-        gap: 8,
-    },
-    modeChip: {
-        flex: 1,
-        backgroundColor: '#12151D',
-        paddingVertical: 10,
-        borderRadius: 10,
-        alignItems: 'center',
-        borderWidth: 1,
-        borderColor: '#242A38',
-    },
-    modeChipActive: {
-        backgroundColor: '#00D9FF',
-        borderColor: '#00D9FF',
-    },
-    modeChipText: {
-        color: '#8E9BAE',
-        fontSize: 13,
-        fontWeight: '600',
-    },
-    modeChipTextActive: {
-        color: '#0F1117',
-        fontWeight: '700',
-    },
-    textInput: {
-        backgroundColor: '#12151D',
+        backgroundColor: '#151922',
         borderRadius: 12,
-        paddingHorizontal: 16,
-        paddingVertical: 12,
+        paddingHorizontal: 14,
+        borderWidth: 1,
+        borderColor: '#232938',
+        height: 48,
+    },
+    inputInner: {
+        flex: 1,
         color: '#FFFFFF',
         fontSize: 14,
-        borderWidth: 1,
-        borderColor: '#242A38',
+        paddingVertical: 8,
     },
-    hintText: {
-        fontSize: 11,
-        color: '#636E72',
-        marginTop: 4,
-    },
-    executeButton: {
-        backgroundColor: '#00D9FF',
+    primaryButton: {
         borderRadius: 14,
-        paddingVertical: 16,
+        height: 54,
         alignItems: 'center',
         justifyContent: 'center',
-        marginTop: 20,
+        marginTop: 8,
+        shadowColor: '#000',
+        shadowOffset: { width: 0, height: 4 },
+        shadowOpacity: 0.3,
+        shadowRadius: 8,
+        elevation: 4,
     },
-    executeButtonDisabled: {
-        backgroundColor: '#242A38',
-        opacity: 0.6,
+    primaryButtonDisabled: {
+        backgroundColor: '#1E232F !important' as any,
+        opacity: 0.5,
     },
-    executeButtonText: {
-        color: '#0F1117',
+    primaryButtonText: {
+        color: '#FFFFFF',
         fontSize: 16,
         fontWeight: '700',
+        letterSpacing: 0.2,
     },
     processingRow: {
         flexDirection: 'row',
         alignItems: 'center',
         gap: 10,
     },
-    statusText: {
+    statusLabel: {
         marginTop: 12,
         fontSize: 12,
-        color: '#8E9BAE',
+        color: '#94A3B8',
         textAlign: 'center',
     },
 });
