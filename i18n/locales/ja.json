@@ -146,5 +146,9 @@
     "dpiHint100": "100 DPI（A4目安: 約827x1169px / ファイルサイズ重視）",
     "dpiHint150": "150 DPI（A4目安: 約1240x1754px / バランス重視）",
     "dpiHint200": "200 DPI（A4目安: 約1654x2339px / 文字もくっきり・おすすめ）",
-    "dpiHint300": "300 DPI（A4目安: 約2480x3508px / 印刷レベルの超高精細）"
+    "dpiHint300": "300 DPI（A4目安: 約2480x3508px / 印刷レベルの超高精細）",
+    "modeSmartShort": "スマート",
+    "modeStandardShort": "標準",
+    "modeRasterShort": "ラスタライズ",
+    "changeFile": "変更"
 }

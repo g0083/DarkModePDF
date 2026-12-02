@@ -146,5 +146,9 @@
     "dpiHint100": "100 DPI (A4 approx. 827x1169px / compact file size)",
     "dpiHint150": "150 DPI (A4 approx. 1240x1754px / balanced)",
     "dpiHint200": "200 DPI (A4 approx. 1654x2339px / sharp text, recommended)",
-    "dpiHint300": "300 DPI (A4 approx. 2480x3508px / print-grade ultra sharp)"
+    "dpiHint300": "300 DPI (A4 approx. 2480x3508px / print-grade ultra sharp)",
+    "modeSmartShort": "Smart",
+    "modeStandardShort": "Standard",
+    "modeRasterShort": "Rasterize",
+    "changeFile": "Change"
 }

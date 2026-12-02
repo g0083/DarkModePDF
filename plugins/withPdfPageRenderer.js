@@ -6,7 +6,11 @@ const MODULE_KT = `package {{PACKAGE}}
 
 import android.content.ContentResolver
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.Paint
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.Build
@@ -31,12 +35,36 @@ class PdfPageRendererModule(reactContext: ReactApplicationContext) :
   override fun getName(): String = NAME
 
   @ReactMethod
+  fun getPageCount(filePath: String, promise: Promise) {
+    executor.execute {
+      var parcelFileDescriptor: ParcelFileDescriptor? = null
+      var pdfRenderer: PdfRenderer? = null
+      try {
+        parcelFileDescriptor = openFileDescriptor(filePath)
+        if (parcelFileDescriptor == null) {
+          promise.reject("FILE_NOT_FOUND", "File $filePath not found")
+          return@execute
+        }
+
+        pdfRenderer = PdfRenderer(parcelFileDescriptor)
+        promise.resolve(pdfRenderer.pageCount)
+      } catch (ex: Exception) {
+        promise.reject("PAGE_COUNT_ERROR", ex.message ?: "Failed to get PDF page count", ex)
+      } finally {
+        try { pdfRenderer?.close() } catch (_: Exception) {}
+        try { parcelFileDescriptor?.close() } catch (_: Exception) {}
+      }
+    }
+  }
+
+  @ReactMethod
   fun renderPage(
     filePath: String,
     page: Int,
     dpi: Int,
     format: String,
     quality: Int,
+    invert: Boolean,
     promise: Promise
   ) {
     executor.execute {
@@ -80,6 +108,25 @@ class PdfPageRendererModule(reactContext: ReactApplicationContext) :
         currentPage.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
         currentPage.close()
         currentPage = null
+
+        if (invert) {
+          val invertedBitmap = Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.ARGB_8888)
+          val canvas = Canvas(invertedBitmap)
+          val invertMatrix = ColorMatrix(
+            floatArrayOf(
+              -1f, 0f, 0f, 0f, 255f,
+              0f, -1f, 0f, 0f, 255f,
+              0f, 0f, -1f, 0f, 255f,
+              0f, 0f, 0f, 1f, 0f
+            )
+          )
+          val paint = Paint().apply {
+            colorFilter = ColorMatrixColorFilter(invertMatrix)
+          }
+          canvas.drawBitmap(bitmap, 0f, 0f, paint)
+          bitmap.recycle()
+          bitmap = invertedBitmap
+        }
 
         val normalizedFormat = format.lowercase()
         val clampedQuality = quality.coerceIn(10, 100)
