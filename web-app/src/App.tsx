@@ -1,707 +1,2791 @@
 import download from 'downloadjs';
-import { memo, useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useDropzone } from 'react-dropzone';
-import { Document, Page, pdfjs } from 'react-pdf';
+import { pdfjs } from 'react-pdf';
 import { AdsWebConfig } from './AdsWebConfig';
 import AdBanner from './components/AdBanner';
-import * as FileSystem from './FileSystemMock';
-import { invertPdfColors, invertPdfSmart } from './pdfUtils';
+import { AppHeader } from './components/AppHeader';
+import { Icons } from './components/Icons';
+import { PdfPreview } from './components/PdfPreview';
+import {
+    convertPdfToImagesWeb,
+    mergePdfsWeb,
+    protectPdfWeb,
+    rasterizeAndInvertPdfWeb,
+    renderPdfThumbnailsWeb,
+    renderSinglePagePreviewWeb,
+    rotatePdfWeb,
+    splitPdfWeb,
+    unlockPdfWeb,
+    invertPdfSmartWeb,
+    type GeneratedWebImageItem,
+} from './pdfUtils';
+import {
+    WebHistoryStorage,
+    WebSettings,
+    type ConversionMode,
+    type HistoryRecord,
+    type ImageExportDpi,
+    type ImageExportFormat,
+    type ThemePreference,
+    type ToolType,
+} from './storage';
 import { translations, type Language, type TranslationType } from './translations';
-
-// Setup pdf.js worker
-pdfjs.GlobalWorkerOptions.workerSrc = `https://unpkg.com/pdfjs-dist@${pdfjs.version}/build/pdf.worker.min.mjs`;
 
 import 'react-pdf/dist/Page/AnnotationLayer.css';
 import 'react-pdf/dist/Page/TextLayer.css';
 
-// Types
-type AppScreen = 'home' | 'dashboard' | 'processing' | 'result';
+pdfjs.GlobalWorkerOptions.workerSrc = `https://unpkg.com/pdfjs-dist@${pdfjs.version}/build/pdf.worker.min.mjs`;
 
-interface PdfFileItem {
-  id: string;
-  file: File;
-  originalUrl: string;
-  processedUrl: string | null;
-  status: 'idle' | 'processing' | 'success' | 'error';
-  progress: number;
-  error?: string;
-  numPages: number;
+interface BeforeInstallPromptEvent extends Event {
+    prompt: () => Promise<void>;
+    userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
 }
 
-// Icons (Reusable)
-const Icons = {
-  Upload: (props: any) => (
-    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" {...props}>
-      <path strokeLinecap="round" strokeLinejoin="round" d="M12 16.5V9.75m0 0l3 3m-3-3l-3 3M6.75 19.5a4.5 4.5 0 01-1.41-8.775 5.25 5.25 0 0110.233-2.33 3 3 0 013.758 3.848A3.752 3.752 0 0118 19.5H6.75z" />
-    </svg>
-  ),
-  Plus: (props: any) => (
-    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" {...props}>
-      <path strokeLinecap="round" strokeLinejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
-    </svg>
-  ),
-  Trash: (props: any) => (
-    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" {...props}>
-      <path strokeLinecap="round" strokeLinejoin="round" d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0" />
-    </svg>
-  ),
-  CheckCircle: (props: any) => (
-    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" {...props}>
-      <path fillRule="evenodd" d="M2.25 12c0-5.385 4.365-9.75 9.75-9.75s9.75 4.365 9.75 9.75-4.365 9.75-9.75 9.75S2.25 17.385 2.25 12zm13.36-1.814a.75.75 0 10-1.22-.872l-3.236 4.53L9.53 12.22a.75.75 0 00-1.06 1.06l2.25 2.25a.75.75 0 001.14-.094l3.75-5.25z" clipRule="evenodd" />
-    </svg>
-  ),
-  Home: (props: any) => (
-    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" {...props}>
-      <path strokeLinecap="round" strokeLinejoin="round" d="M2.25 12l8.954-8.955c.44-.439 1.152-.439 1.591 0L21.75 12M4.5 9.75v10.125c0 .621.504 1.125 1.125 1.125H9.75v-4.875c0-.621.504-1.125 1.125-1.125h2.25c.621 0 1.125.504 1.125 1.125V21h4.125c.621 0 1.125-.504 1.125-1.125V9.75M8.25 21h8.25" />
-    </svg>
-  ),
-  Save: (props: any) => (
-    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" {...props}>
-      <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5M16.5 12L12 16.5m0 0L7.5 12m4.5 4.5V3" />
-    </svg>
-  ),
-  ArrowLeft: (props: any) => (
-    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" {...props}>
-      <path strokeLinecap="round" strokeLinejoin="round" d="M10.5 19.5L3 12m0 0l7.5-7.5M3 12h18" />
-    </svg>
-  ),
-  File: (props: any) => (
-    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" {...props}>
-      <path strokeLinecap="round" strokeLinejoin="round" d="M19.5 14.25v-2.625a3.375 3.375 0 00-3.375-3.375h-1.5A1.125 1.125 0 0113.5 7.125v-1.5a3.375 3.375 0 00-3.375-3.375H8.25m2.25 0H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 00-9-9z" />
-    </svg>
-  ),
-  Download: (props: any) => (
-    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" {...props}>
-      <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5M16.5 12L12 16.5m0 0L7.5 12m4.5 4.5V3" />
-    </svg>
-  ),
-  Refresh: (props: any) => (
-    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" {...props}>
-      <path strokeLinecap="round" strokeLinejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182m0-4.991v4.99" />
-    </svg>
-  ),
-  ChevronRight: (props: any) => (
-    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" {...props}>
-      <path strokeLinecap="round" strokeLinejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" />
-    </svg>
-  ),
-  ShieldCheck: (props: any) => (
-    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" {...props}>
-      <path strokeLinecap="round" strokeLinejoin="round" d="M9 12.75L11.25 15 15 9.75M21 12c0 1.268-.63 2.39-1.593 3.068a3.745 3.745 0 01-1.043 3.296 3.745 3.745 0 01-3.296 1.043A3.745 3.745 0 0112 21c-1.268 0-2.39-.63-3.068-1.593a3.746 3.746 0 01-3.296-1.043 3.745 3.745 0 01-1.043-3.296A3.745 3.745 0 013 12c0-1.268.63-2.39 1.593-3.068a3.745 3.745 0 011.043-3.296 3.746 3.746 0 013.296-1.043A3.746 3.746 0 0112 3c1.268 0 2.39.63 3.068 1.593a3.746 3.746 0 013.296 1.043 3.746 3.746 0 011.043 3.296A3.745 3.745 0 0121 12z" />
-    </svg>
-  ),
-  PlayStore: (props: any) => (
-    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" {...props}>
-      <path d="M4.5 3.75a.75.75 0 00-1.28.53v15.44a.75.75 0 001.28.53l13.5-7.72a.75.75 0 000-1.06L4.5 3.75z" />
-    </svg>
-  ),
-  DevicePhoneMobile: (props: any) => (
-    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" {...props}>
-      <path strokeLinecap="round" strokeLinejoin="round" d="M10.5 1.5H8.25A2.25 2.25 0 006 3.75v16.5a2.25 2.25 0 002.25 2.25h7.5A2.25 2.25 0 0018 20.25V3.75a2.25 2.25 0 00-2.25-2.25H13.5m-3 0V3h3V1.5m-3 0h3m-3 18.75h3" />
-    </svg>
-  ),
-  Language: (props: any) => (
-    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" {...props}>
-      <path strokeLinecap="round" strokeLinejoin="round" d="M12 21a9.004 9.004 0 008.716-6.747M12 21a9.004 9.004 0 01-8.716-6.747M12 21c2.485 0 4.5-4.03 4.5-9S14.485 3 12 3m0 18c-2.485 0-4.5-4.03-4.5-9S9.515 3 12 3m0 0a8.997 8.997 0 017.843 4.582M12 3a8.997 8.997 0 00-7.843 4.582m15.686 0A11.953 11.953 0 0112 10.5c-2.998 0-5.74-1.1-7.843-2.918m15.686 0A8.959 8.959 0 0121 12c0 .778-.099 1.533-.284 2.253m0 0A17.919 17.919 0 0112 16.5c-3.162 0-6.133-.815-8.716-2.247m0 0A9.015 9.015 0 013 12c0-1.605.42-3.113 1.157-4.418" />
-    </svg>
-  )
+type AppView =
+    | 'home'
+    | 'tool'
+    | 'result'
+    | 'batch-result'
+    | 'image-result'
+    | 'history'
+    | 'settings';
+
+interface SingleResultState {
+    filename: string;
+    url: string;
+    blob: Blob;
+    fromHistory: boolean;
+}
+
+interface BatchResultItem {
+    filename: string;
+    url?: string;
+    blob?: Blob;
+    success: boolean;
+    error?: string;
+}
+
+interface ImageResultState {
+    images: GeneratedWebImageItem[];
+    format: ImageExportFormat;
+    quality: number;
+    fromHistory: boolean;
+}
+
+interface ToolMeta {
+    id: ToolType;
+    titleKey: keyof TranslationType;
+    descKey: keyof TranslationType;
+    tagKey?: keyof TranslationType;
+}
+
+const SECONDARY_TOOLS: ToolMeta[] = [
+    { id: 'pdf2image', titleKey: 'toolPdfToImage', descKey: 'toolPdfToImageDesc', tagKey: 'tagPreview' },
+    { id: 'merge', titleKey: 'toolMerge', descKey: 'toolMergeDesc', tagKey: 'tagMulti' },
+    { id: 'split', titleKey: 'toolSplit', descKey: 'toolSplitDesc', tagKey: 'tagPreview' },
+    { id: 'rotate', titleKey: 'toolRotate', descKey: 'toolRotateDesc' },
+    { id: 'unlock', titleKey: 'toolUnlock', descKey: 'toolUnlockDesc' },
+    { id: 'protect', titleKey: 'toolProtect', descKey: 'toolProtectDesc' },
+];
+
+const renderToolIcon = (toolId: ToolType, className = 'w-5 h-5') => {
+    switch (toolId) {
+        case 'darkmode':
+            return <Icons.Moon className={className} />;
+        case 'pdf2image':
+            return <Icons.Images className={className} />;
+        case 'merge':
+            return <Icons.Merge className={className} />;
+        case 'split':
+            return <Icons.Scissors className={className} />;
+        case 'rotate':
+            return <Icons.Rotate className={className} />;
+        case 'unlock':
+            return <Icons.Unlock className={className} />;
+        case 'protect':
+            return <Icons.Lock className={className} />;
+    }
 };
 
-// PDF Preview Component
-const PDFScrollView = memo(({ url, numPages, onPageLoadSuccess, className, loadingText, errorText }: { url: string, numPages: number, onPageLoadSuccess: (num: number) => void, className?: string, loadingText: string, errorText: string }) => {
-  return (
-    <div className={`flex flex-col items-center gap-4 py-8 w-full ${className}`}>
-      <Document
-        file={url}
-        onLoadSuccess={({ numPages }) => onPageLoadSuccess(numPages)}
-        loading={<div className="p-10 text-gray-500 animate-pulse">{loadingText}</div>}
-        className="flex flex-col gap-4"
-        error={<div className="text-red-400 p-4">{errorText}</div>}
-      >
-        {Array.from(new Array(numPages), (_el, index) => (
-          <div key={`page_${index + 1}`} className="relative shadow-2xl rounded-lg overflow-hidden ring-1 ring-gray-700 bg-gray-900">
-            <Page
-              pageNumber={index + 1}
-              width={Math.min(600, window.innerWidth - 32)}
-              renderTextLayer={false}
-              renderAnnotationLayer={false}
-              loading={''}
-            />
-            <div className="absolute top-2 right-2 bg-black/50 text-white text-xs px-2 py-1 rounded backdrop-blur-sm">
-              {index + 1}
-            </div>
-          </div>
-        ))}
-      </Document>
-    </div>
-  );
-});
-
-function App() {
-  const [lang, setLang] = useState<Language>('en');
-  const [files, setFiles] = useState<PdfFileItem[]>([]);
-  const [mode, setMode] = useState<'smart' | 'standard'>('smart');
-  const [screen, setScreen] = useState<AppScreen>('home');
-  const [viewingFileId, setViewingFileId] = useState<string | null>(null);
-  const [storeLink, setStoreLink] = useState<string | null>(null);
-  const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
-
-  const t: TranslationType = translations[lang];
-
-  useEffect(() => {
-    // Auto detect language
-    const userLang = navigator.language.split('-')[0];
-    if (userLang === 'ja') {
-      setLang('ja');
+const getToolTitleKey = (toolId: ToolType): keyof TranslationType => {
+    switch (toolId) {
+        case 'darkmode':
+            return 'toolDarkMode';
+        case 'pdf2image':
+            return 'toolPdfToImage';
+        case 'merge':
+            return 'toolMerge';
+        case 'split':
+            return 'toolSplit';
+        case 'rotate':
+            return 'toolRotate';
+        case 'unlock':
+            return 'toolUnlock';
+        case 'protect':
+            return 'toolProtect';
     }
+};
 
-    // Fetch Store Link (Relative path as requested)
-    fetch('./storelink.txt')
-      .then(res => res.text())
-      .then(text => setStoreLink(text.trim()))
-      .catch(() => setStoreLink(null));
-
-    // PWA Install Prompt Listener
-    const handler = (e: any) => {
-      e.preventDefault();
-      setDeferredPrompt(e);
-    };
-    window.addEventListener('beforeinstallprompt', handler);
-    return () => window.removeEventListener('beforeinstallprompt', handler);
-  }, []);
-
-  const toggleLanguage = () => {
-    setLang(prev => prev === 'en' ? 'ja' : 'en');
-  };
-
-  const handleInstallClick = () => {
-    if (deferredPrompt) {
-      deferredPrompt.prompt();
-      deferredPrompt.userChoice.then((choiceResult: any) => {
-        if (choiceResult.outcome === 'accepted') {
-          setDeferredPrompt(null);
-        }
-      });
+const getToolDescKey = (toolId: ToolType): keyof TranslationType => {
+    switch (toolId) {
+        case 'darkmode':
+            return 'toolDarkModeDesc';
+        case 'pdf2image':
+            return 'toolPdfToImageDesc';
+        case 'merge':
+            return 'toolMergeDesc';
+        case 'split':
+            return 'toolSplitDesc';
+        case 'rotate':
+            return 'toolRotateDesc';
+        case 'unlock':
+            return 'toolUnlockDesc';
+        case 'protect':
+            return 'toolProtectDesc';
     }
-  };
+};
 
-  // Process Logic
-  const processFile = async (fileItem: PdfFileItem) => {
+async function shareOrDownloadBlob(blob: Blob, filename: string, mimeType: string) {
     try {
-      const onProgress = (current: number, total: number) => {
-        // If total is 100, we treat it as percentage directly from pdfUtils
-        // If not, calculate it (Standard mode might use page counts)
-        const percentage = total === 100 ? current : Math.round((current / total) * 100);
-        setFiles(prev => prev.map(f => f.id === fileItem.id ? { ...f, progress: percentage } : f));
-      };
-
-      let result;
-      if (mode === 'standard') {
-        result = await invertPdfColors(fileItem.originalUrl, fileItem.file.name, false, onProgress);
-      } else {
-        result = await invertPdfSmart(fileItem.originalUrl, fileItem.file.name, onProgress, false);
-      }
-
-      if (result.success && result.uri) {
-        const base64 = await FileSystem.readAsStringAsync(result.uri, { encoding: 'base64' });
-        const byteCharacters = atob(base64);
-        const byteNumbers = new Array(byteCharacters.length);
-        for (let i = 0; i < byteCharacters.length; i++) {
-          byteNumbers[i] = byteCharacters.charCodeAt(i);
+        const file = new File([blob], filename, { type: mimeType });
+        if (navigator.share && navigator.canShare && navigator.canShare({ files: [file] })) {
+            await navigator.share({ files: [file], title: filename });
+            return;
         }
-        const byteArray = new Uint8Array(byteNumbers);
-        const blob = new Blob([byteArray], { type: 'application/pdf' });
-        const newUrl = URL.createObjectURL(blob);
-
-        setFiles(prev => prev.map(f => f.id === fileItem.id ? { ...f, status: 'success', processedUrl: newUrl, progress: 100 } : f));
-      } else {
-        setFiles(prev => prev.map(f => f.id === fileItem.id ? { ...f, status: 'error', error: result.error || 'Unknown error' } : f));
-      }
-
-    } catch (e: any) {
-      setFiles(prev => prev.map(f => f.id === fileItem.id ? { ...f, status: 'error', error: e.message } : f));
+    } catch (err) {
+        if ((err as Error)?.name === 'AbortError') return;
     }
-  };
-
-  const handleConvert = async () => {
-    setScreen('processing');
-    // Process all idle files
-    const targets = files.filter(f => f.status === 'idle' || f.status === 'error');
-
-    await Promise.all(targets.map(f => {
-      setFiles(prev => prev.map(item => item.id === f.id ? { ...item, status: 'processing', progress: 0 } : item));
-      return processFile(f);
-    }));
-
-    setScreen('result');
-  };
-
-  // Handlers
-  const onDrop = useCallback((acceptedFiles: File[]) => {
-    const newFiles = acceptedFiles.map(file => ({
-      id: Math.random().toString(36).substring(2, 9) + Date.now().toString(36),
-      file,
-      originalUrl: URL.createObjectURL(file),
-      processedUrl: null,
-      status: 'idle' as const,
-      progress: 0,
-      numPages: 0
-    }));
-
-    setFiles(prev => [...prev, ...newFiles]);
-    setScreen('dashboard');
-  }, []);
-
-  const { getRootProps, getInputProps, isDragActive, open } = useDropzone({
-    onDrop,
-    accept: { 'application/pdf': ['.pdf'] },
-    multiple: true,
-    noClick: true,
-    noKeyboard: true
-  });
-
-  const resetApp = () => {
-    setFiles([]);
-    setScreen('home');
-    setViewingFileId(null);
-  };
-
-  const handleBack = () => {
-    if (viewingFileId) {
-      setViewingFileId(null);
-    } else {
-      resetApp();
-    }
-  };
-
-  const downloadFile = (id: string, e?: React.MouseEvent) => {
-    e?.stopPropagation();
-    const f = files.find(file => file.id === id);
-    if (f && f.processedUrl) {
-      download(f.processedUrl, f.file.name.replace('.pdf', '_dark.pdf'));
-    }
-  };
-
-  const updateNumPages = useCallback((fileId: string, num: number) => {
-    setFiles(prev => {
-      const target = prev.find(f => f.id === fileId);
-      if (target && target.numPages !== num) {
-        return prev.map(f => f.id === fileId ? { ...f, numPages: num } : f);
-      }
-      return prev;
-    });
-  }, []);
-
-  // Helper to render the Convert/Add buttons
-  const ActionButtons = ({ processing, single, onConvert, onAdd }: any) => (
-    <div className="flex gap-2">
-      <button
-        onClick={onAdd}
-        disabled={processing}
-        className="px-4 py-2 bg-gray-800 hover:bg-gray-700 text-white font-medium rounded-lg transition-colors border border-gray-700 flex items-center gap-2"
-      >
-        <Icons.Plus className="w-4 h-4" /> {t.add}
-      </button>
-      <button
-        onClick={onConvert}
-        disabled={processing}
-        className={`
-                    px-6 py-2 rounded-lg font-bold shadow-lg transition-transform flex items-center gap-2
-                    ${processing ? 'bg-gray-800 text-gray-500 cursor-not-allowed' : 'bg-emerald-600 hover:bg-emerald-500 text-white hover:scale-105 active:scale-95'}
-                `}
-      >
-        {processing ? t.processing : single ? t.convert : t.convertAll}
-      </button>
-    </div>
-  );
-
-  // Constants
-  const isHome = screen === 'home';
-
-  // Header Component (Inlined to access props)
-  const HeaderComponent = ({ title, onBack }: { title: string, onBack: () => void }) => (
-    <header className="relative z-20 px-4 py-3 md:px-6 md:py-4 border-b border-gray-800 bg-[#0F1115]/80 backdrop-blur-md flex items-center justify-between">
-      <div className='flex items-center'>
-        <button onClick={onBack} className="p-2 -ml-2 text-gray-400 hover:text-white transition-colors">
-          <Icons.ArrowLeft className="w-6 h-6" />
-        </button>
-        <h1 className="text-lg font-bold text-white ml-2">{title}</h1>
-      </div>
-      <button
-        onClick={toggleLanguage}
-        className="flex items-center gap-2 px-3 py-1 bg-gray-800 hover:bg-gray-700 rounded-full border border-gray-700 text-xs text-white transition-colors"
-      >
-        <Icons.Language className="w-4 h-4" />
-        {t.changeLang}
-      </button>
-    </header>
-  );
-
-  // SCREEN: HOME
-  if (screen === 'home') {
-    return (
-      <div className="min-h-screen bg-[#0F1115] text-gray-100 flex flex-col justify-center items-center p-4 md:p-6" {...getRootProps()}>
-        <input {...getInputProps()} />
-        <BackgroundGradients />
-
-        {/* Top Actions Container */}
-        <div className="absolute top-4 left-0 right-0 px-4 md:px-6 z-50 flex justify-between items-start pointer-events-none">
-          <div className="pointer-events-auto flex flex-wrap gap-2 md:gap-3 max-w-[70%]">
-            {deferredPrompt && (
-              <button
-                onClick={handleInstallClick}
-                className="flex items-center gap-2 bg-emerald-600/90 hover:bg-emerald-500 text-white px-3 py-1.5 md:px-4 md:py-2 rounded-full text-xs md:text-sm font-bold shadow-lg backdrop-blur-md transition-all hover:scale-105"
-              >
-                <Icons.DevicePhoneMobile className="w-3 h-3 md:w-4 md:h-4" />
-                {t.installApp}
-              </button>
-            )}
-            {storeLink && (
-              <a
-                href={storeLink}
-                target="_blank"
-                rel="noreferrer"
-                onClick={(e) => e.stopPropagation()}
-                className="flex items-center gap-2 bg-gray-800/80 hover:bg-gray-700 text-white px-4 py-2 rounded-full text-sm font-bold shadow-lg backdrop-blur-md transition-all hover:scale-105 border border-gray-700"
-              >
-                <Icons.PlayStore className="w-4 h-4 text-green-400" />
-                {t.googlePlay}
-              </a>
-            )}
-          </div>
-
-          <div className="pointer-events-auto flex-shrink-0">
-            <button
-              onClick={(e) => { e.stopPropagation(); toggleLanguage(); }}
-              className="flex items-center gap-2 px-3 py-1.5 md:px-4 md:py-2 bg-gray-900/50 hover:bg-gray-800 text-white rounded-full border border-gray-700 backdrop-blur-md transition-all text-xs md:text-sm font-medium"
-            >
-              <Icons.Language className="w-4 h-4" />
-              {t.changeLang}
-            </button>
-          </div>
-        </div>
-
-        <div className="z-10 text-center max-w-2xl w-full pb-24">
-          <h1 className="text-4xl md:text-5xl font-extrabold tracking-tight bg-clip-text text-transparent bg-gradient-to-r from-emerald-400 to-teal-400 mb-8">
-            {t.title}
-          </h1>
-          <div
-            onClick={open}
-            className={`
-                            w-full aspect-video border-2 border-dashed rounded-3xl p-6 md:p-10 cursor-pointer transition-all duration-300 ease-out
-                            flex flex-col items-center justify-center gap-4 bg-gray-900/30 backdrop-blur-sm
-                            ${isDragActive
-                ? 'border-emerald-500 bg-emerald-500/10 shadow-[0_0_50px_-12px_rgba(16,185,129,0.25)]'
-                : 'border-gray-700 hover:border-gray-600 hover:bg-gray-800/50'}
-                        `}
-          >
-            <Icons.Upload className={`w-12 h-12 md:w-16 md:h-16 ${isDragActive ? 'text-emerald-400' : 'text-gray-500'}`} />
-            <div>
-              <h3 className="text-lg md:text-xl font-bold text-white mb-2">{t.selectFiles}</h3>
-              <p className="text-sm md:text-base text-gray-400">{t.dragDrop}</p>
-            </div>
-          </div>
-
-          {/* Privacy Notice */}
-          <div className="mt-8 flex items-center justify-center gap-2 text-gray-500 text-sm bg-gray-900/50 py-2 px-4 rounded-full border border-gray-800 backdrop-blur-sm mx-auto w-fit">
-            <Icons.ShieldCheck className="w-4 h-4 text-green-500" />
-            <span>{t.privacy}</span>
-          </div>
-        </div>
-
-        {/* Fixed Bottom Ad Banner */}
-        <div className="fixed bottom-0 left-0 right-0 z-50 bg-[#0F1115]/90 backdrop-blur-md border-t border-gray-800 py-2 flex justify-center min-h-[60px]">
-          <div className="w-full max-w-5xl px-4">
-            <AdBanner slot={AdsWebConfig.slots.bottomBanner} responsive={true} />
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  // SCREEN: DASHBOARD
-  if (screen === 'dashboard' || screen === 'processing') {
-    const viewingItem = viewingFileId
-      ? files.find(f => f.id === viewingFileId)
-      : (files.length === 1 ? files[0] : null);
-
-    const showDetail = !!viewingItem;
-
-    return (
-      <div className="min-h-screen bg-[#0F1115] text-gray-100 flex flex-col" {...getRootProps()}>
-        <input {...getInputProps()} />
-        <BackgroundGradients />
-        <HeaderComponent title={t.dashboard} onBack={handleBack} />
-
-        <main className="flex-1 flex flex-col max-w-5xl w-full mx-auto p-4 pb-24 z-10 overflow-hidden">
-          {/* Mode Toggle */}
-          <div className="flex flex-col items-center mb-6">
-            {screen === 'processing' && (
-              <div className="w-full max-w-[336px] mb-6">
-                <AdBanner slot={AdsWebConfig.slots.interstitial} format="auto" />
-              </div>
-            )}
-            <div className="bg-gray-900/80 p-1 rounded-lg flex gap-1 border border-gray-800 backdrop-blur-sm mb-2">
-              <button
-                onClick={() => setMode('standard')}
-                disabled={screen === 'processing'}
-                className={`px-3 py-1.5 md:px-4 md:py-2 rounded-md text-xs md:text-sm font-medium transition-all ${mode === 'standard' ? 'bg-emerald-600 text-white shadow-lg' : 'text-gray-400 hover:text-white'}`}
-              >
-                {t.standard}
-              </button>
-              <button
-                onClick={() => setMode('smart')}
-                disabled={screen === 'processing'}
-                className={`px-3 py-1.5 md:px-4 md:py-2 rounded-md text-xs md:text-sm font-medium transition-all ${mode === 'smart' ? 'bg-emerald-600 text-white shadow-lg' : 'text-gray-400 hover:text-white'}`}
-              >
-                {t.smart}
-              </button>
-            </div>
-            <p className="text-xs text-gray-500 max-w-[280px] md:max-w-sm text-center px-4">
-              {mode === 'standard' ? t.standardDesc : t.smartDesc}
-            </p>
-          </div>
-
-          {/* Top Actions for Single View - Accessibility Improvement */}
-          {showDetail && viewingItem && (
-            <div className="flex flex-col md:flex-row justify-between items-start md:items-center mb-4 px-2 gap-3">
-              <div className="flex items-center gap-3 w-full md:w-auto overflow-hidden">
-                <Icons.File className="w-5 h-5 text-emerald-400 flex-shrink-0" />
-                <span className="font-bold text-gray-200 truncate">{viewingItem.file.name}</span>
-              </div>
-              <div className="self-end md:self-auto">
-                <ActionButtons
-                  processing={screen === 'processing'}
-                  single={true}
-                  onConvert={handleConvert}
-                  onAdd={open}
-                />
-              </div>
-            </div>
-          )}
-
-          {/* Progress Indicator for Single File */}
-          {showDetail && viewingItem && screen === 'processing' && (
-            <div className="w-full bg-gray-800 h-2 rounded-full overflow-hidden mb-6">
-              <div className="bg-emerald-500 h-full transition-all duration-300" style={{ width: `${viewingItem.progress}%` }} />
-            </div>
-          )}
-
-          {/* Content */}
-          <div className="flex-1 overflow-y-auto custom-scrollbar">
-            {showDetail && viewingItem ? (
-              // SINGLE FILE VIEW: PREVIEW
-              <div className="flex flex-col items-center">
-                <div className="w-full max-w-2xl bg-gray-900/50 rounded-xl border border-gray-800 p-2 md:p-4 min-h-[400px]">
-                  <PDFScrollView
-                    url={viewingItem.originalUrl}
-                    numPages={viewingItem.numPages}
-                    onPageLoadSuccess={(n) => updateNumPages(viewingItem.id, n)}
-                    loadingText={t.loadingPdf}
-                    errorText={t.failedLoadPdf}
-                  />
-                </div>
-              </div>
-            ) : (
-              // MULTI FILE VIEW: LIST
-              <div className="grid grid-cols-1 gap-3">
-                <div className="flex justify-between items-center mb-2 px-2">
-                  <span className="text-gray-400 text-sm">{files.length} {t.filesSelected}</span>
-                  <button onClick={open} className="text-emerald-400 hover:text-emerald-300 text-sm font-bold flex items-center gap-1">
-                    <Icons.Plus className="w-4 h-4" /> {t.addMore}
-                  </button>
-                </div>
-                {files.map(f => (
-                  <div
-                    key={f.id}
-                    onClick={() => setViewingFileId(f.id)}
-                    className="bg-gray-900/60 border border-gray-800 rounded-xl p-3 md:p-4 flex items-center justify-between group cursor-pointer hover:bg-gray-800/80 transition-all active:scale-[0.99] active:bg-gray-800"
-                  >
-                    <div className="flex items-center gap-3 md:gap-4 min-w-0">
-                      <div className="w-10 h-10 rounded-lg bg-gray-800 flex items-center justify-center flex-shrink-0">
-                        <Icons.File className="w-6 h-6 text-gray-500" />
-                      </div>
-                      <div className="min-w-0">
-                        <p className="font-bold text-gray-200 truncate text-sm md:text-base">{f.file.name}</p>
-                        <div className="flex items-center gap-2">
-                          <p className="text-xs text-gray-500">{(f.file.size / 1024 / 1024).toFixed(2)} MB</p>
-
-                          {/* View Detail Hint - Always visible on mobile/desktop for clarity */}
-                          <span className="text-emerald-400 text-xs flex items-center gap-0.5 opacity-80 group-hover:opacity-100 transition-opacity">
-                            {t.viewDetail} <Icons.ChevronRight className="w-3 h-3" />
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-                    {screen !== 'processing' && (
-                      <button
-                        onClick={(e) => { e.stopPropagation(); setFiles(prev => prev.filter(x => x.id !== f.id)); if (files.length === 1) resetApp(); }}
-                        className="p-2 text-gray-600 hover:text-red-400 hover:bg-red-400/10 rounded-lg transition-colors z-10"
-                      >
-                        <Icons.Trash className="w-5 h-5" />
-                      </button>
-                    )}
-                    {screen === 'processing' && f.status === 'processing' && (
-                      <div className="text-emerald-400 text-sm font-bold animate-pulse">
-                        {f.progress}%
-                      </div>
-                    )}
-                    {screen === 'processing' && f.status === 'success' && (
-                      <Icons.CheckCircle className="w-6 h-6 text-green-500" />
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {/* Footer Actions (Sticky Bottom) - Also duplicated for Single view for consistency */}
-          <div className="mt-4 pt-4 border-t border-gray-800 flex justify-center sticky bottom-0 bg-[#0F1115]/90 backdrop-blur-md pb-4 -mb-4">
-            <button
-              onClick={handleConvert}
-              disabled={screen === 'processing'}
-              className={`
-                                w-full md:w-auto px-8 py-4 rounded-xl font-bold text-lg shadow-xl shadow-emerald-500/20 transition-all flex items-center justify-center gap-3
-                                ${screen === 'processing' ? 'bg-gray-800 text-gray-500 cursor-not-allowed' : 'bg-emerald-600 hover:bg-emerald-500 text-white hover:scale-[1.02] active:scale-95'}
-                            `}
-            >
-              {screen === 'processing' ? t.converting : `${t.convert} ${showDetail ? '' : ''}`}
-            </button>
-          </div>
-        </main>
-
-        {/* Fixed Bottom Ad Banner */}
-        <div className="fixed bottom-0 left-0 right-0 z-50 bg-[#0F1115]/90 backdrop-blur-md border-t border-gray-800 py-2 flex justify-center min-h-[60px]">
-          <div className="w-full max-w-5xl px-4">
-            <AdBanner slot={AdsWebConfig.slots.bottomBanner} responsive={true} />
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  // SCREEN: RESULT
-  if (screen === 'result') {
-    const viewingItem = viewingFileId
-      ? files.find(f => f.id === viewingFileId)
-      : (files.length === 1 ? files[0] : null);
-
-    const showDetail = !!viewingItem;
-
-    return (
-      <div className="min-h-screen bg-[#0F1115] text-gray-100 flex flex-col">
-        <BackgroundGradients />
-        <HeaderComponent title={t.success} onBack={handleBack} />
-
-        <main className="flex-1 flex flex-col max-w-5xl w-full mx-auto p-6 pb-24 z-10 overflow-hidden">
-          {/* Top Actions for Result View */}
-          <div className="flex justify-between items-center mb-6">
-            <h2 className="text-xl font-bold text-white flex items-center gap-2">
-              <Icons.CheckCircle className="w-6 h-6 text-green-500" />
-              {t.success}
-            </h2>
-            <div className="flex gap-2">
-              <button
-                onClick={resetApp}
-                className="px-4 py-2 bg-gray-800 hover:bg-gray-700 text-white font-medium rounded-lg transition-colors border border-gray-700 flex items-center gap-2"
-              >
-                <Icons.Refresh className="w-4 h-4" /> {t.convertMore}
-              </button>
-              {showDetail && viewingItem && (
-                <button
-                  onClick={() => downloadFile(viewingItem.id)}
-                  className="px-6 py-2 bg-green-600 hover:bg-green-500 text-white font-bold rounded-lg shadow-lg flex items-center gap-2 transition-transform hover:scale-105"
-                >
-                  <Icons.Save className="w-4 h-4" /> {t.save}
-                </button>
-              )}
-            </div>
-          </div>
-
-          <div className="flex-1 overflow-y-auto custom-scrollbar">
-            {showDetail && viewingItem ? (
-              // SINGLE RESULT: PREVIEW
-              <div className="flex flex-col items-center">
-                {viewingItem.processedUrl ? (
-                  <div className="w-full max-w-2xl bg-gray-900/50 rounded-xl border border-gray-800 p-4">
-                    <PDFScrollView
-                      onPageLoadSuccess={() => { }}
-                      url={viewingItem.processedUrl!}
-                      numPages={viewingItem.numPages}
-                      loadingText={t.loadingPdf}
-                      errorText={t.failedLoadPdf}
-                    />
-                  </div>
-                ) : (
-                  <div className="text-red-400 bg-red-900/20 p-4 rounded-lg">
-                    {t.conversionFailed}: {viewingItem.error}
-                  </div>
-                )}
-              </div>
-            ) : (
-              // MULTI RESULT: LIST
-              <div className="grid grid-cols-1 gap-3">
-                {files.map(f => (
-                  <div
-                    key={f.id}
-                    onClick={() => setViewingFileId(f.id)}
-                    className="bg-gray-900/60 border border-gray-800 rounded-xl p-4 flex items-center justify-between cursor-pointer hover:bg-gray-800/80 transition-all"
-                  >
-                    <div className="flex items-center gap-4 min-w-0">
-                      <div className={`w-10 h-10 rounded-lg flex items-center justify-center flex-shrink-0 ${f.status === 'success' ? 'bg-green-900/30' : 'bg-red-900/30'}`}>
-                        {f.status === 'success' ? <Icons.CheckCircle className="w-6 h-6 text-green-500" /> : <Icons.Trash className="w-6 h-6 text-red-500" />}
-                      </div>
-                      <div className="min-w-0">
-                        <p className="font-bold text-gray-200 truncate">{f.file.name}</p>
-                        <p className="text-xs text-gray-500">{f.status === 'success' ? t.convertedSuccessfully : t.failed}</p>
-                      </div>
-                    </div>
-                    {f.status === 'success' && (
-                      <button
-                        onClick={(e) => downloadFile(f.id, e)}
-                        className="px-4 py-2 bg-gray-800 hover:bg-gray-700 text-white text-sm font-medium rounded-lg transition-colors border border-gray-700"
-                      >
-                        {t.download}
-                      </button>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {/* Footer Actions (Sticky) - Duplicated for easier access if long list */}
-          {!showDetail && (
-            <div className="mt-8 py-4 border-t border-gray-800 flex justify-center gap-4">
-              <button
-                onClick={() => files.forEach(f => downloadFile(f.id))}
-                className="px-8 py-4 bg-green-600 hover:bg-green-500 text-white font-bold rounded-xl shadow-lg transition-transform hover:scale-[1.02] flex items-center gap-2"
-              >
-                <Icons.Save className="w-5 h-5" /> {t.downloadAll}
-              </button>
-            </div>
-          )}
-        </main>
-
-        {/* Fixed Bottom Ad Banner */}
-        <div className="fixed bottom-0 left-0 right-0 z-50 bg-[#0F1115]/90 backdrop-blur-md border-t border-gray-800 py-2 flex justify-center min-h-[60px]">
-          <div className="w-full max-w-5xl px-4">
-            <AdBanner slot={AdsWebConfig.slots.bottomBanner} responsive={true} />
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  return null;
+    download(blob, filename, mimeType);
 }
 
-// Helper Components
-const BackgroundGradients = () => (
-  <div className="fixed inset-0 pointer-events-none overflow-hidden z-0">
-    <div className="absolute -top-[20%] -left-[10%] w-[50%] h-[50%] bg-emerald-900/10 rounded-full blur-[120px]" />
-    <div className="absolute top-[40%] -right-[10%] w-[40%] h-[40%] bg-teal-900/10 rounded-full blur-[100px]" />
-  </div>
-);
+export default function App() {
+    // Persistent settings
+    const [lang, setLang] = useState<Language>(() => WebSettings.getLanguage());
+    const [themePref, setThemePref] = useState<ThemePreference>(() =>
+        WebSettings.getThemePreference()
+    );
+    const [defaultMode, setDefaultMode] = useState<ConversionMode>(() =>
+        WebSettings.getDefaultMode()
+    );
+    const [suffix, setSuffix] = useState<string>(() => WebSettings.getSuffix());
 
-export default App;
+    // Navigation & global state
+    const [view, setView] = useState<AppView>('home');
+    const [activeTool, setActiveTool] = useState<ToolType>('darkmode');
+    const [history, setHistory] = useState<HistoryRecord[]>([]);
+    const [storeLink, setStoreLink] = useState<string | null>(null);
+    const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+
+    // Tool workspace state
+    const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
+    const [selectedFileUrl, setSelectedFileUrl] = useState<string | null>(null);
+    const [outputFilename, setOutputFilename] = useState<string>('');
+    const [conversionMode, setConversionMode] = useState<ConversionMode>(() =>
+        WebSettings.getDefaultMode()
+    );
+    const [rotationAngle, setRotationAngle] = useState<90 | 180 | 270>(90);
+    const [passwordInput, setPasswordInput] = useState<string>('');
+    const [showPassword, setShowPassword] = useState<boolean>(false);
+
+    // PDF-to-Image & Split page selector state
+    const [imageFormat, setImageFormat] = useState<ImageExportFormat>('jpeg');
+    const [imageDpi, setImageDpi] = useState<ImageExportDpi>(200);
+    const [imageQuality, setImageQuality] = useState<number>(85);
+    const [totalPages, setTotalPages] = useState<number>(0);
+    const [selectedPages, setSelectedPages] = useState<Set<number>>(new Set());
+    const [thumbnails, setThumbnails] = useState<Record<number, string>>({});
+    const [isLoadingPages, setIsLoadingPages] = useState<boolean>(false);
+    const [previewModalPage, setPreviewModalPage] = useState<number | null>(null);
+    const [highResPreviewUrl, setHighResPreviewUrl] = useState<string | null>(null);
+
+    // Processing & error feedback
+    const [isProcessing, setIsProcessing] = useState<boolean>(false);
+    const [progressText, setProgressText] = useState<string>('');
+    const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+    // Result views state
+    const [singleResult, setSingleResult] = useState<SingleResultState | null>(null);
+    const [batchResults, setBatchResults] = useState<BatchResultItem[]>([]);
+    const [imageResult, setImageResult] = useState<ImageResultState | null>(null);
+    const [imageModalIdx, setImageModalIdx] = useState<number | null>(null);
+    const [imageZoom, setImageZoom] = useState<number>(1);
+
+    const t: TranslationType = translations[lang];
+
+    // Apply theme preference (system / light / dark)
+    useEffect(() => {
+        const media = window.matchMedia('(prefers-color-scheme: dark)');
+        const apply = () => {
+            const resolved =
+                themePref === 'system' ? (media.matches ? 'dark' : 'light') : themePref;
+            document.documentElement.setAttribute('data-theme', resolved);
+        };
+        apply();
+        media.addEventListener('change', apply);
+        return () => media.removeEventListener('change', apply);
+    }, [themePref]);
+
+    const refreshHistory = useCallback(async () => {
+        const items = await WebHistoryStorage.getAll();
+        setHistory(items);
+    }, []);
+
+    useEffect(() => {
+        refreshHistory();
+
+        fetch('./storelink.txt')
+            .then((res) => (res.ok ? res.text() : ''))
+            .then((text) => {
+                const trimmed = text.trim();
+                if (trimmed && trimmed.startsWith('http')) setStoreLink(trimmed);
+            })
+            .catch(() => {});
+
+        const onBeforeInstall = (e: Event) => {
+            e.preventDefault();
+            setDeferredPrompt(e as BeforeInstallPromptEvent);
+        };
+        window.addEventListener('beforeinstallprompt', onBeforeInstall);
+        return () => window.removeEventListener('beforeinstallprompt', onBeforeInstall);
+    }, [refreshHistory]);
+
+    // Manage object URL for first selected file preview
+    useEffect(() => {
+        if (selectedFiles.length === 0) {
+            setSelectedFileUrl(null);
+            return;
+        }
+        const url = URL.createObjectURL(selectedFiles[0]);
+        setSelectedFileUrl(url);
+        return () => URL.revokeObjectURL(url);
+    }, [selectedFiles]);
+
+    const handleThemeChange = (pref: ThemePreference) => {
+        setThemePref(pref);
+        WebSettings.setThemePreference(pref);
+    };
+
+    const handleLanguageChange = (next: Language) => {
+        setLang(next);
+        WebSettings.setLanguage(next);
+    };
+
+    const handleDefaultModeChange = (mode: ConversionMode) => {
+        setDefaultMode(mode);
+        setConversionMode(mode);
+        WebSettings.setDefaultMode(mode);
+    };
+
+    const handleSuffixChange = (val: string) => {
+        setSuffix(val);
+        WebSettings.setSuffix(val);
+    };
+
+    const handleInstallPwa = () => {
+        if (!deferredPrompt) return;
+        deferredPrompt.prompt();
+        deferredPrompt.userChoice.then((choice) => {
+            if (choice.outcome === 'accepted') setDeferredPrompt(null);
+        });
+    };
+
+    const computeDefaultFilename = useCallback(
+        (tool: ToolType, baseName: string) => {
+            const clean = baseName.replace(/\.pdf$/i, '');
+            switch (tool) {
+                case 'darkmode':
+                    return `${clean}${suffix || '_dark'}.pdf`;
+                case 'pdf2image':
+                    return clean;
+                case 'merge':
+                    return `merged_${Date.now()}.pdf`;
+                case 'split':
+                    return `${clean}_extracted.pdf`;
+                case 'rotate':
+                    return `${clean}_rotated.pdf`;
+                case 'unlock':
+                    return `${clean}_unlocked.pdf`;
+                case 'protect':
+                    return `${clean}_protected.pdf`;
+            }
+        },
+        [suffix]
+    );
+
+    const resetToolWorkspace = useCallback(() => {
+        setSelectedFiles([]);
+        setOutputFilename('');
+        setPasswordInput('');
+        setShowPassword(false);
+        setTotalPages(0);
+        setSelectedPages(new Set());
+        setThumbnails({});
+        setIsLoadingPages(false);
+        setPreviewModalPage(null);
+        setHighResPreviewUrl(null);
+        setProgressText('');
+        setErrorMsg(null);
+    }, []);
+
+    const openTool = (tool: ToolType) => {
+        resetToolWorkspace();
+        setActiveTool(tool);
+        setConversionMode(defaultMode);
+        setView('tool');
+    };
+
+    const loadPagesForFile = useCallback(async (file: File, tool: ToolType) => {
+        setIsLoadingPages(true);
+        setThumbnails({});
+        setTotalPages(0);
+        try {
+            let initializedSelection = false;
+            const total = await renderPdfThumbnailsWeb(file, (idx, dataUrl, count) => {
+                setTotalPages(count);
+                if (!initializedSelection) {
+                    initializedSelection = true;
+                    const init = new Set<number>();
+                    if (tool === 'split') {
+                        if (count > 0) init.add(1);
+                    } else {
+                        for (let p = 1; p <= count; p++) init.add(p);
+                    }
+                    setSelectedPages(init);
+                }
+                setThumbnails((prev) => ({ ...prev, [idx]: dataUrl }));
+            });
+            setTotalPages(total);
+        } catch (err) {
+            console.warn('Thumbnail load error:', err);
+            setErrorMsg(t.failedLoadPdf);
+        } finally {
+            setIsLoadingPages(false);
+        }
+    }, [t.failedLoadPdf]);
+
+    const handleFilesChosen = useCallback(
+        (incoming: File[]) => {
+            if (incoming.length === 0) return;
+            setErrorMsg(null);
+
+            if (activeTool === 'merge') {
+                setSelectedFiles((prev) => {
+                    const combined = [...prev, ...incoming];
+                    if (prev.length === 0) {
+                        setOutputFilename(computeDefaultFilename('merge', 'merged.pdf'));
+                    }
+                    return combined;
+                });
+            } else {
+                const chosen = activeTool === 'darkmode' ? incoming : [incoming[0]];
+                setSelectedFiles(chosen);
+                setOutputFilename(computeDefaultFilename(activeTool, chosen[0].name));
+                if (activeTool === 'split' || activeTool === 'pdf2image') {
+                    loadPagesForFile(chosen[0], activeTool);
+                }
+            }
+        },
+        [activeTool, computeDefaultFilename, loadPagesForFile]
+    );
+
+    const { getRootProps, getInputProps, isDragActive, open: openFileDialog } = useDropzone({
+        onDrop: handleFilesChosen,
+        accept: { 'application/pdf': ['.pdf'] },
+        multiple: activeTool === 'merge' || activeTool === 'darkmode',
+        noClick: true,
+        noKeyboard: true,
+    });
+
+    const openPagePreview = async (pageNum: number) => {
+        if (!selectedFiles[0]) return;
+        setPreviewModalPage(pageNum);
+        setHighResPreviewUrl(thumbnails[pageNum - 1] || null);
+        try {
+            const url = await renderSinglePagePreviewWeb(selectedFiles[0], pageNum);
+            setHighResPreviewUrl(url);
+        } catch {
+            // fallback to thumbnail
+        }
+    };
+
+    const togglePageSelection = (pageNum: number) => {
+        setSelectedPages((prev) => {
+            const next = new Set(prev);
+            if (next.has(pageNum)) next.delete(pageNum);
+            else next.add(pageNum);
+            return next;
+        });
+    };
+
+    const moveFile = (index: number, dir: 'up' | 'down') => {
+        setSelectedFiles((prev) => {
+            const target = dir === 'up' ? index - 1 : index + 1;
+            if (target < 0 || target >= prev.length) return prev;
+            const copy = [...prev];
+            const [moved] = copy.splice(index, 1);
+            copy.splice(target, 0, moved);
+            return copy;
+        });
+    };
+
+    const removeFile = (index: number) => {
+        setSelectedFiles((prev) => {
+            const next = prev.filter((_, idx) => idx !== index);
+            if (next.length === 0) setOutputFilename('');
+            return next;
+        });
+    };
+
+    const handleExecute = async () => {
+        if (selectedFiles.length === 0) return;
+        setErrorMsg(null);
+        setIsProcessing(true);
+        setProgressText(t.processing);
+
+        try {
+            const first = selectedFiles[0];
+            const targetName = outputFilename || computeDefaultFilename(activeTool, first.name);
+            const onProgress = (cur: number, total: number) => {
+                setProgressText(`${t.processing} (${cur}/${total})`);
+            };
+
+            // Batch Dark Mode
+            if (activeTool === 'darkmode' && selectedFiles.length > 1) {
+                const results: BatchResultItem[] = [];
+                for (let i = 0; i < selectedFiles.length; i++) {
+                    const f = selectedFiles[i];
+                    const outName = f.name.replace(/\.pdf$/i, '') + (suffix || '_dark') + '.pdf';
+                    setProgressText(`${t.processing} (${i + 1}/${selectedFiles.length})`);
+                    const res =
+                        conversionMode === 'raster'
+                            ? await rasterizeAndInvertPdfWeb(f, outName)
+                            : await invertPdfSmartWeb(f, outName, conversionMode === 'standard');
+
+                    if (res.success && res.blob && res.url) {
+                        results.push({ filename: outName, url: res.url, blob: res.blob, success: true });
+                        await WebHistoryStorage.add({
+                            filename: outName,
+                            date: Date.now(),
+                            mode: conversionMode,
+                            tool: 'darkmode',
+                            fileType: 'pdf',
+                            size: res.blob.size,
+                            blob: res.blob,
+                        });
+                    } else {
+                        results.push({ filename: outName, success: false, error: res.error });
+                    }
+                }
+                await refreshHistory();
+                setBatchResults(results);
+                setView('batch-result');
+                setIsProcessing(false);
+                return;
+            }
+
+            // PDF to Image
+            if (activeTool === 'pdf2image') {
+                if (selectedPages.size === 0) {
+                    setErrorMsg(t.errorSelectPages);
+                    setIsProcessing(false);
+                    return;
+                }
+                const pages = Array.from(selectedPages).sort((a, b) => a - b);
+                const imgRes = await convertPdfToImagesWeb(
+                    first,
+                    pages,
+                    imageFormat,
+                    imageQuality,
+                    outputFilename || first.name,
+                    imageDpi,
+                    onProgress
+                );
+                if (imgRes.success && imgRes.images && imgRes.images.length > 0) {
+                    const totalBytes = imgRes.images.reduce((acc, item) => acc + item.blob.size, 0);
+                    await WebHistoryStorage.add({
+                        filename:
+                            imgRes.images.length === 1
+                                ? imgRes.images[0].filename
+                                : `${(outputFilename || first.name).replace(/\.pdf$/i, '')} (${imgRes.images.length})`,
+                        date: Date.now(),
+                        mode: conversionMode,
+                        tool: 'pdf2image',
+                        fileType: 'image',
+                        size: totalBytes,
+                        images: imgRes.images.map((im) => ({
+                            filename: im.filename,
+                            pageNumber: im.pageNumber,
+                            width: im.width,
+                            height: im.height,
+                            mimeType: im.mimeType,
+                            blob: im.blob,
+                        })),
+                        format: imageFormat,
+                        quality: imageQuality,
+                    });
+                    await refreshHistory();
+                    setImageResult({
+                        images: imgRes.images,
+                        format: imageFormat,
+                        quality: imageQuality,
+                        fromHistory: false,
+                    });
+                    setView('image-result');
+                } else {
+                    setErrorMsg(imgRes.error || 'Image conversion failed');
+                }
+                setIsProcessing(false);
+                return;
+            }
+
+            // Single PDF operations
+            let res;
+            if (activeTool === 'darkmode') {
+                res =
+                    conversionMode === 'raster'
+                        ? await rasterizeAndInvertPdfWeb(first, targetName, onProgress)
+                        : await invertPdfSmartWeb(
+                              first,
+                              targetName,
+                              conversionMode === 'standard',
+                              onProgress
+                          );
+            } else if (activeTool === 'merge') {
+                if (selectedFiles.length < 2) {
+                    setErrorMsg(t.errorNeedTwoFiles);
+                    setIsProcessing(false);
+                    return;
+                }
+                res = await mergePdfsWeb(selectedFiles, targetName, onProgress);
+            } else if (activeTool === 'split') {
+                if (selectedPages.size === 0) {
+                    setErrorMsg(t.errorSelectPages);
+                    setIsProcessing(false);
+                    return;
+                }
+                const pages = Array.from(selectedPages).sort((a, b) => a - b);
+                res = await splitPdfWeb(first, pages, targetName);
+            } else if (activeTool === 'rotate') {
+                res = await rotatePdfWeb(first, rotationAngle, targetName);
+            } else if (activeTool === 'unlock') {
+                if (!passwordInput) {
+                    setErrorMsg(t.errorNeedPassword);
+                    setIsProcessing(false);
+                    return;
+                }
+                res = await unlockPdfWeb(first, passwordInput, targetName);
+            } else {
+                if (!passwordInput) {
+                    setErrorMsg(t.errorNeedPassword);
+                    setIsProcessing(false);
+                    return;
+                }
+                res = await protectPdfWeb(first, passwordInput, targetName);
+            }
+
+            if (res.success && res.blob && res.url && res.filename) {
+                await WebHistoryStorage.add({
+                    filename: res.filename,
+                    date: Date.now(),
+                    mode: conversionMode,
+                    tool: activeTool,
+                    fileType: 'pdf',
+                    size: res.blob.size,
+                    blob: res.blob,
+                });
+                await refreshHistory();
+                setSingleResult({
+                    filename: res.filename,
+                    url: res.url,
+                    blob: res.blob,
+                    fromHistory: false,
+                });
+                setView('result');
+            } else {
+                setErrorMsg(res.error || 'Operation failed');
+            }
+        } catch (err) {
+            setErrorMsg((err as Error).message || 'Unexpected error');
+        } finally {
+            setIsProcessing(false);
+            setProgressText('');
+        }
+    };
+
+    const previewHistoryRecord = (record: HistoryRecord) => {
+        if (record.fileType === 'image' && record.images && record.images.length > 0) {
+            const imgs: GeneratedWebImageItem[] = record.images.map((im) => ({
+                ...im,
+                url: URL.createObjectURL(im.blob),
+            }));
+            setImageResult({
+                images: imgs,
+                format: record.format || 'jpeg',
+                quality: record.quality ?? 85,
+                fromHistory: true,
+            });
+            setView('image-result');
+        } else if (record.blob) {
+            const url = URL.createObjectURL(record.blob);
+            setSingleResult({
+                filename: record.filename,
+                url,
+                blob: record.blob,
+                fromHistory: true,
+            });
+            setView('result');
+        }
+    };
+
+    const shareHistoryRecord = (record: HistoryRecord) => {
+        if (record.fileType === 'image' && record.images && record.images.length > 0) {
+            shareOrDownloadBlob(
+                record.images[0].blob,
+                record.images[0].filename,
+                record.images[0].mimeType
+            );
+        } else if (record.blob) {
+            shareOrDownloadBlob(record.blob, record.filename, 'application/pdf');
+        }
+    };
+
+    const deleteHistoryRecord = async (id: string) => {
+        await WebHistoryStorage.remove(id);
+        await refreshHistory();
+    };
+
+    const clearAllHistory = async () => {
+        if (!window.confirm(t.confirmClearHistory)) return;
+        await WebHistoryStorage.clear();
+        await refreshHistory();
+    };
+
+    const formatShortDate = (ts: number) => {
+        const d = new Date(ts);
+        const mm = String(d.getMonth() + 1).padStart(2, '0');
+        const dd = String(d.getDate()).padStart(2, '0');
+        const hh = String(d.getHours()).padStart(2, '0');
+        const mi = String(d.getMinutes()).padStart(2, '0');
+        return `${mm}/${dd} ${hh}:${mi}`;
+    };
+
+    const recentHistory = useMemo(() => history.slice(0, 3), [history]);
+
+    const BottomAdBar = () => (
+        <div
+            className="fixed bottom-0 left-0 right-0 z-40 border-t py-1.5 backdrop-blur-md"
+            style={{
+                backgroundColor: 'color-mix(in srgb, var(--bg) 92%, transparent)',
+                borderColor: 'var(--border)',
+            }}
+        >
+            <div className="max-w-3xl mx-auto px-4">
+                <AdBanner slot={AdsWebConfig.slots.bottomBanner} responsive={true} />
+            </div>
+        </div>
+    );
+
+    // =========================================================
+    // VIEW: HOME (Swiss Minimal / Bento Utility)
+    // =========================================================
+    if (view === 'home') {
+        return (
+            <div className="min-h-screen flex flex-col pb-24" style={{ backgroundColor: 'var(--bg)' }}>
+                {/* Brand Header */}
+                <header
+                    className="sticky top-0 z-30 border-b backdrop-blur-md"
+                    style={{
+                        backgroundColor: 'color-mix(in srgb, var(--bg) 90%, transparent)',
+                        borderColor: 'var(--border)',
+                    }}
+                >
+                    <div className="max-w-3xl mx-auto px-4 py-3.5 flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-3 min-w-0">
+                            <div
+                                className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0"
+                                style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-on)' }}
+                            >
+                                <Icons.DocumentText className="w-5 h-5" />
+                            </div>
+                            <div className="min-w-0">
+                                <h1
+                                    className="text-lg font-extrabold tracking-tight leading-tight truncate"
+                                    style={{ color: 'var(--text)' }}
+                                >
+                                    {t.appHeaderTitle}
+                                </h1>
+                                <p
+                                    className="text-[11px] font-medium truncate"
+                                    style={{ color: 'var(--text-muted)' }}
+                                >
+                                    {t.appHeaderSubtitle}
+                                </p>
+                            </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                            {deferredPrompt && (
+                                <button
+                                    type="button"
+                                    onClick={handleInstallPwa}
+                                    className="hidden sm:inline-flex items-center gap-1.5 h-10 px-3 rounded-xl text-xs font-bold border transition-opacity hover:opacity-90"
+                                    style={{
+                                        backgroundColor: 'var(--accent-soft)',
+                                        borderColor: 'var(--accent-border)',
+                                        color: 'var(--accent)',
+                                    }}
+                                >
+                                    {t.installApp}
+                                </button>
+                            )}
+                            {storeLink && (
+                                <a
+                                    href={storeLink}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="hidden sm:inline-flex items-center gap-1.5 h-10 px-3 rounded-xl text-xs font-semibold border transition-colors"
+                                    style={{
+                                        backgroundColor: 'var(--surface)',
+                                        borderColor: 'var(--border)',
+                                        color: 'var(--text-secondary)',
+                                    }}
+                                >
+                                    {t.googlePlay}
+                                </a>
+                            )}
+                            <button
+                                type="button"
+                                onClick={() => setView('history')}
+                                aria-label={t.historyTitle}
+                                className="w-11 h-11 rounded-xl border flex items-center justify-center transition-colors"
+                                style={{
+                                    backgroundColor: 'var(--surface)',
+                                    borderColor: 'var(--border)',
+                                    color: 'var(--text)',
+                                }}
+                            >
+                                <Icons.History className="w-5 h-5" />
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setView('settings')}
+                                aria-label={t.settingsTitle}
+                                className="w-11 h-11 rounded-xl border flex items-center justify-center transition-colors"
+                                style={{
+                                    backgroundColor: 'var(--surface)',
+                                    borderColor: 'var(--border)',
+                                    color: 'var(--text)',
+                                }}
+                            >
+                                <Icons.Settings className="w-5 h-5" />
+                            </button>
+                        </div>
+                    </div>
+                </header>
+
+                <main className="max-w-3xl w-full mx-auto px-4 pt-5 flex-1">
+                    {/* Section Header */}
+                    <div className="mb-3 px-0.5">
+                        <p
+                            className="text-[11px] font-bold uppercase tracking-widest"
+                            style={{ color: 'var(--text-muted)' }}
+                        >
+                            {t.toolsSectionTitle}
+                        </p>
+                        <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                            {t.toolsSectionSubtitle}
+                        </p>
+                    </div>
+
+                    {/* Hero Bento Card: Flagship Dark Mode */}
+                    <button
+                        type="button"
+                        onClick={() => openTool('darkmode')}
+                        className="w-full text-left rounded-2xl border p-5 mb-3 transition-all hover:opacity-95 active:scale-[0.995]"
+                        style={{
+                            backgroundColor: 'var(--surface)',
+                            borderColor: 'var(--accent-border)',
+                        }}
+                    >
+                        <div className="flex items-center justify-between mb-4">
+                            <div
+                                className="w-12 h-12 rounded-xl border flex items-center justify-center"
+                                style={{
+                                    backgroundColor: 'var(--accent-soft)',
+                                    borderColor: 'var(--accent-border)',
+                                    color: 'var(--accent)',
+                                }}
+                            >
+                                <Icons.Moon className="w-6 h-6" />
+                            </div>
+                            <span
+                                className="px-2.5 py-1 rounded-full text-[11px] font-bold border"
+                                style={{
+                                    backgroundColor: 'var(--accent-soft)',
+                                    borderColor: 'var(--accent-border)',
+                                    color: 'var(--accent)',
+                                }}
+                            >
+                                {t.tagRecommended}
+                            </span>
+                        </div>
+
+                        <div className="flex items-end justify-between gap-4">
+                            <div>
+                                <h2
+                                    className="text-lg font-extrabold tracking-tight"
+                                    style={{ color: 'var(--text)' }}
+                                >
+                                    {t.toolDarkMode}
+                                </h2>
+                                <p
+                                    className="text-xs sm:text-sm mt-1"
+                                    style={{ color: 'var(--text-secondary)' }}
+                                >
+                                    {t.toolDarkModeDesc}
+                                </p>
+                            </div>
+                            <div
+                                className="w-9 h-9 rounded-full flex items-center justify-center shrink-0"
+                                style={{
+                                    backgroundColor: 'var(--accent)',
+                                    color: 'var(--accent-on)',
+                                }}
+                            >
+                                <Icons.ArrowForward className="w-4 h-4" />
+                            </div>
+                        </div>
+                    </button>
+
+                    {/* 2-Column x 3-Row Bento Grid */}
+                    <div className="grid grid-cols-2 gap-3">
+                        {SECONDARY_TOOLS.map((tool) => (
+                            <button
+                                key={tool.id}
+                                type="button"
+                                onClick={() => openTool(tool.id)}
+                                className="text-left rounded-2xl border p-4 min-h-[144px] flex flex-col justify-between transition-all hover:opacity-95 active:scale-[0.99]"
+                                style={{
+                                    backgroundColor: 'var(--surface)',
+                                    borderColor: 'var(--border)',
+                                }}
+                            >
+                                <div className="flex items-center justify-between gap-2 mb-3">
+                                    <div
+                                        className="w-10 h-10 rounded-xl border flex items-center justify-center shrink-0"
+                                        style={{
+                                            backgroundColor: 'var(--surface-elevated)',
+                                            borderColor: 'var(--border)',
+                                            color: 'var(--text)',
+                                        }}
+                                    >
+                                        {renderToolIcon(tool.id, 'w-5 h-5')}
+                                    </div>
+                                    {tool.tagKey && (
+                                        <span
+                                            className="px-2 py-0.5 rounded-md text-[10px] font-bold truncate"
+                                            style={{
+                                                backgroundColor: 'var(--badge-bg)',
+                                                color: 'var(--badge-text)',
+                                            }}
+                                        >
+                                            {t[tool.tagKey]}
+                                        </span>
+                                    )}
+                                </div>
+
+                                <div className="flex-1">
+                                    <h3
+                                        className="text-sm sm:text-[15px] font-bold tracking-tight truncate"
+                                        style={{ color: 'var(--text)' }}
+                                    >
+                                        {t[tool.titleKey]}
+                                    </h3>
+                                    <p
+                                        className="text-[11px] sm:text-xs mt-1 line-clamp-2 leading-relaxed"
+                                        style={{ color: 'var(--text-secondary)' }}
+                                    >
+                                        {t[tool.descKey]}
+                                    </p>
+                                </div>
+
+                                <div className="flex justify-end mt-2" style={{ color: 'var(--text-muted)' }}>
+                                    <Icons.ArrowForward className="w-3.5 h-3.5" />
+                                </div>
+                            </button>
+                        ))}
+                    </div>
+
+                    {/* Recent History Bento Card */}
+                    {recentHistory.length > 0 && (
+                        <section
+                            className="mt-6 rounded-2xl border px-4 pt-4 pb-1"
+                            style={{
+                                backgroundColor: 'var(--surface)',
+                                borderColor: 'var(--border)',
+                            }}
+                        >
+                            <div className="flex items-center justify-between mb-3">
+                                <span
+                                    className="text-[11px] font-bold uppercase tracking-widest"
+                                    style={{ color: 'var(--text-muted)' }}
+                                >
+                                    {t.conversionHistory}
+                                </span>
+                                <button
+                                    type="button"
+                                    onClick={() => setView('history')}
+                                    className="inline-flex items-center gap-0.5 text-xs font-bold py-1 px-1"
+                                    style={{ color: 'var(--accent)' }}
+                                >
+                                    {t.viewAll}
+                                    <Icons.ChevronRight className="w-3.5 h-3.5" />
+                                </button>
+                            </div>
+
+                            {recentHistory.map((item) => (
+                                <div
+                                    key={item.id}
+                                    className="flex items-center gap-2 py-3 border-t"
+                                    style={{ borderColor: 'var(--border)' }}
+                                >
+                                    <button
+                                        type="button"
+                                        onClick={() => previewHistoryRecord(item)}
+                                        className="flex-1 min-w-0 flex items-center gap-3 text-left"
+                                    >
+                                        <div
+                                            className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0"
+                                            style={{
+                                                backgroundColor: 'var(--surface-elevated)',
+                                                color: 'var(--accent)',
+                                            }}
+                                        >
+                                            {item.fileType === 'image' ? (
+                                                <Icons.Images className="w-4 h-4" />
+                                            ) : (
+                                                <Icons.DocumentText className="w-4 h-4" />
+                                            )}
+                                        </div>
+                                        <div className="min-w-0 flex-1">
+                                            <p
+                                                className="text-sm font-semibold truncate"
+                                                style={{ color: 'var(--text)' }}
+                                            >
+                                                {item.filename}
+                                            </p>
+                                            <p
+                                                className="text-[11px]"
+                                                style={{ color: 'var(--text-muted)' }}
+                                            >
+                                                {formatShortDate(item.date)}
+                                            </p>
+                                        </div>
+                                    </button>
+
+                                    <button
+                                        type="button"
+                                        onClick={() => shareHistoryRecord(item)}
+                                        aria-label={t.reshare}
+                                        className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0"
+                                        style={{
+                                            backgroundColor: 'var(--surface-elevated)',
+                                            color: 'var(--text-secondary)',
+                                        }}
+                                    >
+                                        <Icons.Share className="w-4 h-4" />
+                                    </button>
+                                </div>
+                            ))}
+                        </section>
+                    )}
+
+                    {/* Privacy Badge */}
+                    <div className="mt-6 flex justify-center">
+                        <div
+                            className="inline-flex items-center gap-2 px-4 py-2 rounded-full border text-xs"
+                            style={{
+                                backgroundColor: 'var(--surface)',
+                                borderColor: 'var(--border)',
+                                color: 'var(--text-secondary)',
+                            }}
+                        >
+                            <Icons.Shield className="w-4 h-4 shrink-0" style={{ color: 'var(--success)' }} />
+                            <span>{t.privacy}</span>
+                        </div>
+                    </div>
+                </main>
+
+                <BottomAdBar />
+            </div>
+        );
+    }
+
+    // =========================================================
+    // VIEW: TOOL WORKSPACE
+    // =========================================================
+    if (view === 'tool') {
+        const firstFile = selectedFiles[0];
+        return (
+            <div
+                className="min-h-screen flex flex-col pb-24"
+                style={{ backgroundColor: 'var(--bg)' }}
+                {...getRootProps()}
+            >
+                <input {...getInputProps()} />
+                <AppHeader
+                    title={t[getToolTitleKey(activeTool)]}
+                    onBack={() => setView('home')}
+                    rightSlot={
+                        <div
+                            className="w-10 h-10 rounded-xl border flex items-center justify-center"
+                            style={{
+                                backgroundColor: 'var(--accent-soft)',
+                                borderColor: 'var(--accent-border)',
+                                color: 'var(--accent)',
+                            }}
+                        >
+                            {renderToolIcon(activeTool, 'w-5 h-5')}
+                        </div>
+                    }
+                />
+
+                <main className="max-w-3xl w-full mx-auto px-4 pt-5 flex-1">
+                    <p className="text-xs sm:text-sm mb-4" style={{ color: 'var(--text-secondary)' }}>
+                        {t[getToolDescKey(activeTool)]}
+                    </p>
+
+                    {selectedFiles.length === 0 ? (
+                        <button
+                            type="button"
+                            onClick={openFileDialog}
+                            className="w-full rounded-2xl border-2 border-dashed py-14 px-6 flex flex-col items-center justify-center text-center transition-colors"
+                            style={{
+                                backgroundColor: isDragActive
+                                    ? 'var(--accent-soft)'
+                                    : 'var(--surface)',
+                                borderColor: isDragActive ? 'var(--accent)' : 'var(--accent-border)',
+                            }}
+                        >
+                            <div
+                                className="w-16 h-16 rounded-2xl border flex items-center justify-center mb-4"
+                                style={{
+                                    backgroundColor: 'var(--accent-soft)',
+                                    borderColor: 'var(--accent-border)',
+                                    color: 'var(--accent)',
+                                }}
+                            >
+                                <Icons.Upload className="w-7 h-7" />
+                            </div>
+                            <p className="text-base font-bold" style={{ color: 'var(--text)' }}>
+                                {activeTool === 'merge' || activeTool === 'darkmode'
+                                    ? t.selectPdfMulti
+                                    : t.selectPdf}
+                            </p>
+                            <p
+                                className="text-xs sm:text-sm mt-1.5"
+                                style={{ color: 'var(--text-secondary)' }}
+                            >
+                                {activeTool === 'merge' ? t.dropHintMerge : t.dropHint}
+                            </p>
+                        </button>
+                    ) : (
+                        <div className="flex flex-col gap-5">
+                            {/* MERGE LIST */}
+                            {activeTool === 'merge' ? (
+                                <div className="flex flex-col gap-3">
+                                    <div className="flex items-center justify-between">
+                                        <span
+                                            className="text-[11px] font-bold uppercase tracking-wider"
+                                            style={{ color: 'var(--text-muted)' }}
+                                        >
+                                            {t.mergeFilesHeading} ({selectedFiles.length})
+                                        </span>
+                                        <button
+                                            type="button"
+                                            onClick={openFileDialog}
+                                            className="inline-flex items-center gap-1 h-9 px-3 rounded-xl border text-xs font-bold"
+                                            style={{
+                                                backgroundColor: 'var(--accent-soft)',
+                                                borderColor: 'var(--accent-border)',
+                                                color: 'var(--accent)',
+                                            }}
+                                        >
+                                            <Icons.Plus className="w-4 h-4" />
+                                            {t.addMore}
+                                        </button>
+                                    </div>
+
+                                    {selectedFiles.map((file, idx) => (
+                                        <div
+                                            key={`${file.name}-${idx}`}
+                                            className="rounded-2xl border p-3 flex items-center gap-3"
+                                            style={{
+                                                backgroundColor: 'var(--surface)',
+                                                borderColor: 'var(--border)',
+                                            }}
+                                        >
+                                            <div
+                                                className="w-7 h-7 rounded-lg flex items-center justify-center text-xs font-extrabold shrink-0"
+                                                style={{
+                                                    backgroundColor: 'var(--accent)',
+                                                    color: 'var(--accent-on)',
+                                                }}
+                                            >
+                                                {idx + 1}
+                                            </div>
+                                            <div className="flex-1 min-w-0">
+                                                <p
+                                                    className="text-sm font-semibold truncate"
+                                                    style={{ color: 'var(--text)' }}
+                                                >
+                                                    {file.name}
+                                                </p>
+                                                <p
+                                                    className="text-[11px]"
+                                                    style={{ color: 'var(--text-muted)' }}
+                                                >
+                                                    {(file.size / (1024 * 1024)).toFixed(2)} MB
+                                                </p>
+                                            </div>
+                                            <div className="flex items-center gap-1.5">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => moveFile(idx, 'up')}
+                                                    disabled={idx === 0}
+                                                    className="w-8 h-8 rounded-lg flex items-center justify-center disabled:opacity-30"
+                                                    style={{
+                                                        backgroundColor: 'var(--surface-elevated)',
+                                                        color: 'var(--text)',
+                                                    }}
+                                                >
+                                                    <Icons.ChevronUp className="w-4 h-4" />
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => moveFile(idx, 'down')}
+                                                    disabled={idx === selectedFiles.length - 1}
+                                                    className="w-8 h-8 rounded-lg flex items-center justify-center disabled:opacity-30"
+                                                    style={{
+                                                        backgroundColor: 'var(--surface-elevated)',
+                                                        color: 'var(--text)',
+                                                    }}
+                                                >
+                                                    <Icons.ChevronDown className="w-4 h-4" />
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => removeFile(idx)}
+                                                    className="w-8 h-8 rounded-lg flex items-center justify-center"
+                                                    style={{
+                                                        backgroundColor: 'var(--danger-soft)',
+                                                        color: 'var(--danger)',
+                                                    }}
+                                                >
+                                                    <Icons.Close className="w-4 h-4" />
+                                                </button>
+                                            </div>
+                                        </div>
+                                    ))}
+                                </div>
+                            ) : activeTool === 'split' || activeTool === 'pdf2image' ? (
+                                /* SPLIT / PDF-TO-IMAGE PAGE SELECTOR */
+                                <div className="flex flex-col gap-4">
+                                    <div
+                                        className="rounded-2xl border p-3.5 flex items-center justify-between gap-3"
+                                        style={{
+                                            backgroundColor: 'var(--surface)',
+                                            borderColor: 'var(--border)',
+                                        }}
+                                    >
+                                        <div className="min-w-0">
+                                            <p
+                                                className="text-sm font-bold truncate"
+                                                style={{ color: 'var(--text)' }}
+                                            >
+                                                {firstFile.name}
+                                            </p>
+                                            <p
+                                                className="text-xs mt-0.5"
+                                                style={{ color: 'var(--text-secondary)' }}
+                                            >
+                                                {selectedPages.size} / {totalPages} {t.pageSummary}
+                                            </p>
+                                        </div>
+                                        <button
+                                            type="button"
+                                            onClick={openFileDialog}
+                                            className="h-9 px-3 rounded-lg border text-xs font-bold shrink-0"
+                                            style={{
+                                                backgroundColor: 'var(--surface-elevated)',
+                                                borderColor: 'var(--border)',
+                                                color: 'var(--text)',
+                                            }}
+                                        >
+                                            {t.changeFile}
+                                        </button>
+                                    </div>
+
+                                    <div className="grid grid-cols-2 gap-2">
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                const all = new Set<number>();
+                                                for (let p = 1; p <= totalPages; p++) all.add(p);
+                                                setSelectedPages(all);
+                                            }}
+                                            className="h-10 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5"
+                                            style={{
+                                                backgroundColor: 'var(--surface)',
+                                                borderColor: 'var(--border)',
+                                                color: 'var(--text)',
+                                            }}
+                                        >
+                                            <Icons.Check className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+                                            {t.selectAll}
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => setSelectedPages(new Set())}
+                                            className="h-10 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5"
+                                            style={{
+                                                backgroundColor: 'var(--surface)',
+                                                borderColor: 'var(--border)',
+                                                color: 'var(--text)',
+                                            }}
+                                        >
+                                            <Icons.Close className="w-4 h-4" style={{ color: 'var(--text-muted)' }} />
+                                            {t.deselectAll}
+                                        </button>
+                                    </div>
+
+                                    {isLoadingPages && totalPages === 0 ? (
+                                        <div
+                                            className="py-10 text-center text-sm animate-pulse"
+                                            style={{ color: 'var(--text-secondary)' }}
+                                        >
+                                            {t.loadingPages}
+                                        </div>
+                                    ) : (
+                                        <div className="grid grid-cols-3 sm:grid-cols-4 gap-2.5">
+                                            {Array.from({ length: totalPages }, (_, idx) => {
+                                                const pageNum = idx + 1;
+                                                const selected = selectedPages.has(pageNum);
+                                                const thumb = thumbnails[idx];
+                                                return (
+                                                    <div
+                                                        key={pageNum}
+                                                        onClick={() => togglePageSelection(pageNum)}
+                                                        className="relative aspect-[3/4] rounded-xl border-2 overflow-hidden cursor-pointer transition-all"
+                                                        style={{
+                                                            backgroundColor: 'var(--surface)',
+                                                            borderColor: selected
+                                                                ? 'var(--accent)'
+                                                                : 'var(--border)',
+                                                        }}
+                                                    >
+                                                        {thumb ? (
+                                                            <img
+                                                                src={thumb}
+                                                                alt={`Page ${pageNum}`}
+                                                                className="w-full h-full object-cover"
+                                                            />
+                                                        ) : (
+                                                            <div
+                                                                className="w-full h-full flex items-center justify-center"
+                                                                style={{ color: 'var(--text-muted)' }}
+                                                            >
+                                                                <Icons.DocumentText className="w-7 h-7" />
+                                                            </div>
+                                                        )}
+
+                                                        <button
+                                                            type="button"
+                                                            onClick={(e) => {
+                                                                e.stopPropagation();
+                                                                openPagePreview(pageNum);
+                                                            }}
+                                                            aria-label="Preview page"
+                                                            className="absolute top-1.5 left-1.5 w-6 h-6 rounded-full bg-black/70 text-white flex items-center justify-center"
+                                                        >
+                                                            <Icons.Expand className="w-3 h-3" />
+                                                        </button>
+
+                                                        <span className="absolute bottom-1.5 left-1.5 bg-black/75 text-white text-[10px] font-bold px-1.5 py-0.5 rounded">
+                                                            {pageNum}
+                                                        </span>
+
+                                                        {selected && (
+                                                            <span
+                                                                className="absolute top-1.5 right-1.5 w-5 h-5 rounded-full flex items-center justify-center"
+                                                                style={{
+                                                                    backgroundColor: 'var(--accent)',
+                                                                    color: 'var(--accent-on)',
+                                                                }}
+                                                            >
+                                                                <Icons.Check className="w-3 h-3" />
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                );
+                                            })}
+                                        </div>
+                                    )}
+
+                                    {/* PDF-to-Image Format / DPI / Quality Options */}
+                                    {activeTool === 'pdf2image' && (
+                                        <div className="flex flex-col gap-4 mt-1">
+                                            {/* Format */}
+                                            <div>
+                                                <p
+                                                    className="text-[11px] font-bold uppercase tracking-wider mb-2"
+                                                    style={{ color: 'var(--text-muted)' }}
+                                                >
+                                                    {t.imageFormatLabel}
+                                                </p>
+                                                <div
+                                                    className="grid grid-cols-3 gap-1 p-1 rounded-xl border"
+                                                    style={{
+                                                        backgroundColor: 'var(--surface)',
+                                                        borderColor: 'var(--border)',
+                                                    }}
+                                                >
+                                                    {(['jpeg', 'png', 'webp'] as ImageExportFormat[]).map(
+                                                        (fmt) => {
+                                                            const active = imageFormat === fmt;
+                                                            return (
+                                                                <button
+                                                                    key={fmt}
+                                                                    type="button"
+                                                                    onClick={() => setImageFormat(fmt)}
+                                                                    className="h-10 rounded-lg text-xs font-bold transition-colors"
+                                                                    style={{
+                                                                        backgroundColor: active
+                                                                            ? 'var(--accent)'
+                                                                            : 'transparent',
+                                                                        color: active
+                                                                            ? 'var(--accent-on)'
+                                                                            : 'var(--text-secondary)',
+                                                                    }}
+                                                                >
+                                                                    {fmt.toUpperCase()}
+                                                                </button>
+                                                            );
+                                                        }
+                                                    )}
+                                                </div>
+                                                <p className="text-xs mt-1.5" style={{ color: 'var(--text-muted)' }}>
+                                                    {imageFormat === 'jpeg'
+                                                        ? t.imageFormatJpegHint
+                                                        : imageFormat === 'png'
+                                                          ? t.imageFormatPngHint
+                                                          : t.imageFormatWebpHint}
+                                                </p>
+                                            </div>
+
+                                            {/* DPI */}
+                                            <div>
+                                                <div className="flex items-center justify-between mb-2">
+                                                    <span
+                                                        className="text-[11px] font-bold uppercase tracking-wider"
+                                                        style={{ color: 'var(--text-muted)' }}
+                                                    >
+                                                        {t.imageResolutionLabel}
+                                                    </span>
+                                                    <span
+                                                        className="px-2.5 py-0.5 rounded-full text-[11px] font-bold border"
+                                                        style={{
+                                                            backgroundColor: 'var(--accent-soft)',
+                                                            borderColor: 'var(--accent-border)',
+                                                            color: 'var(--accent)',
+                                                        }}
+                                                    >
+                                                        {imageDpi} DPI
+                                                    </span>
+                                                </div>
+                                                <div
+                                                    className="grid grid-cols-4 gap-1 p-1 rounded-xl border"
+                                                    style={{
+                                                        backgroundColor: 'var(--surface)',
+                                                        borderColor: 'var(--border)',
+                                                    }}
+                                                >
+                                                    {(
+                                                        [
+                                                            { label: t.dpiLow, val: 100 as ImageExportDpi },
+                                                            { label: t.dpiStandard, val: 150 as ImageExportDpi },
+                                                            { label: t.dpiHigh, val: 200 as ImageExportDpi },
+                                                            { label: t.dpiPrint, val: 300 as ImageExportDpi },
+                                                        ]
+                                                    ).map((preset) => {
+                                                        const active = imageDpi === preset.val;
+                                                        return (
+                                                            <button
+                                                                key={preset.val}
+                                                                type="button"
+                                                                onClick={() => setImageDpi(preset.val)}
+                                                                className="py-2 rounded-lg text-[11px] font-bold leading-tight transition-colors"
+                                                                style={{
+                                                                    backgroundColor: active
+                                                                        ? 'var(--accent)'
+                                                                        : 'transparent',
+                                                                    color: active
+                                                                        ? 'var(--accent-on)'
+                                                                        : 'var(--text-secondary)',
+                                                                }}
+                                                            >
+                                                                <div>{preset.label}</div>
+                                                                <div>{preset.val}</div>
+                                                            </button>
+                                                        );
+                                                    })}
+                                                </div>
+                                                <p className="text-xs mt-1.5" style={{ color: 'var(--text-muted)' }}>
+                                                    {imageDpi === 100
+                                                        ? t.dpiHint100
+                                                        : imageDpi === 150
+                                                          ? t.dpiHint150
+                                                          : imageDpi === 200
+                                                            ? t.dpiHint200
+                                                            : t.dpiHint300}
+                                                </p>
+                                            </div>
+
+                                            {/* Quality */}
+                                            <div>
+                                                <div className="flex items-center justify-between mb-2">
+                                                    <span
+                                                        className="text-[11px] font-bold uppercase tracking-wider"
+                                                        style={{ color: 'var(--text-muted)' }}
+                                                    >
+                                                        {t.imageQualityLabel}
+                                                    </span>
+                                                    {imageFormat !== 'png' && (
+                                                        <span
+                                                            className="px-2.5 py-0.5 rounded-full text-[11px] font-bold border"
+                                                            style={{
+                                                                backgroundColor: 'var(--accent-soft)',
+                                                                borderColor: 'var(--accent-border)',
+                                                                color: 'var(--accent)',
+                                                            }}
+                                                        >
+                                                            {imageQuality}%
+                                                        </span>
+                                                    )}
+                                                </div>
+
+                                                {imageFormat === 'png' ? (
+                                                    <div
+                                                        className="rounded-xl border p-3 text-xs"
+                                                        style={{
+                                                            backgroundColor: 'var(--surface)',
+                                                            borderColor: 'var(--border)',
+                                                            color: 'var(--text-secondary)',
+                                                        }}
+                                                    >
+                                                        {t.pngLosslessNote}
+                                                    </div>
+                                                ) : (
+                                                    <div className="flex flex-col gap-2">
+                                                        <div
+                                                            className="grid grid-cols-4 gap-1 p-1 rounded-xl border"
+                                                            style={{
+                                                                backgroundColor: 'var(--surface)',
+                                                                borderColor: 'var(--border)',
+                                                            }}
+                                                        >
+                                                            {[
+                                                                { label: t.qualityLow, val: 50 },
+                                                                { label: t.qualityMedium, val: 75 },
+                                                                { label: t.qualityHigh, val: 90 },
+                                                                { label: t.qualityMax, val: 100 },
+                                                            ].map((p) => {
+                                                                const active = imageQuality === p.val;
+                                                                return (
+                                                                    <button
+                                                                        key={p.val}
+                                                                        type="button"
+                                                                        onClick={() => setImageQuality(p.val)}
+                                                                        className="py-2 rounded-lg text-[11px] font-bold leading-tight"
+                                                                        style={{
+                                                                            backgroundColor: active
+                                                                                ? 'var(--accent)'
+                                                                                : 'transparent',
+                                                                            color: active
+                                                                                ? 'var(--accent-on)'
+                                                                                : 'var(--text-secondary)',
+                                                                        }}
+                                                                    >
+                                                                        <div>{p.label}</div>
+                                                                        <div>{p.val}%</div>
+                                                                    </button>
+                                                                );
+                                                            })}
+                                                        </div>
+
+                                                        <div
+                                                            className="rounded-xl border p-2.5 flex items-center gap-3"
+                                                            style={{
+                                                                backgroundColor: 'var(--surface)',
+                                                                borderColor: 'var(--border)',
+                                                            }}
+                                                        >
+                                                            <button
+                                                                type="button"
+                                                                onClick={() =>
+                                                                    setImageQuality((q) => Math.max(10, q - 5))
+                                                                }
+                                                                disabled={imageQuality <= 10}
+                                                                className="w-9 h-9 rounded-lg flex items-center justify-center disabled:opacity-35"
+                                                                style={{
+                                                                    backgroundColor: 'var(--surface-elevated)',
+                                                                    color: 'var(--text)',
+                                                                }}
+                                                            >
+                                                                <Icons.Minus className="w-4 h-4" />
+                                                            </button>
+                                                            <div
+                                                                className="flex-1 h-2 rounded-full overflow-hidden"
+                                                                style={{ backgroundColor: 'var(--surface-elevated)' }}
+                                                            >
+                                                                <div
+                                                                    className="h-full rounded-full transition-all"
+                                                                    style={{
+                                                                        width: `${imageQuality}%`,
+                                                                        backgroundColor: 'var(--accent)',
+                                                                    }}
+                                                                />
+                                                            </div>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() =>
+                                                                    setImageQuality((q) => Math.min(100, q + 5))
+                                                                }
+                                                                disabled={imageQuality >= 100}
+                                                                className="w-9 h-9 rounded-lg flex items-center justify-center disabled:opacity-35"
+                                                                style={{
+                                                                    backgroundColor: 'var(--surface-elevated)',
+                                                                    color: 'var(--text)',
+                                                                }}
+                                                            >
+                                                                <Icons.Plus className="w-4 h-4" />
+                                                            </button>
+                                                        </div>
+                                                    </div>
+                                                )}
+                                            </div>
+                                        </div>
+                                    )}
+                                </div>
+                            ) : (
+                                /* DARKMODE / ROTATE / UNLOCK / PROTECT */
+                                <div className="flex flex-col gap-4">
+                                    <div
+                                        className="rounded-2xl border p-3.5 flex items-center justify-between gap-3"
+                                        style={{
+                                            backgroundColor: 'var(--surface)',
+                                            borderColor: 'var(--border)',
+                                        }}
+                                    >
+                                        <div className="min-w-0">
+                                            <p
+                                                className="text-sm font-bold truncate"
+                                                style={{ color: 'var(--text)' }}
+                                            >
+                                                {selectedFiles.length > 1
+                                                    ? `${selectedFiles.length} ${t.filesSelected}`
+                                                    : firstFile.name}
+                                            </p>
+                                            {selectedFiles.length === 1 && (
+                                                <p
+                                                    className="text-xs mt-0.5"
+                                                    style={{ color: 'var(--text-muted)' }}
+                                                >
+                                                    {(firstFile.size / (1024 * 1024)).toFixed(2)} MB
+                                                </p>
+                                            )}
+                                        </div>
+                                        <button
+                                            type="button"
+                                            onClick={openFileDialog}
+                                            className="h-9 px-3 rounded-lg border text-xs font-bold shrink-0"
+                                            style={{
+                                                backgroundColor: 'var(--surface-elevated)',
+                                                borderColor: 'var(--border)',
+                                                color: 'var(--text)',
+                                            }}
+                                        >
+                                            {t.changeFile}
+                                        </button>
+                                    </div>
+
+                                    {(activeTool === 'darkmode' || activeTool === 'rotate') &&
+                                        selectedFiles.length === 1 &&
+                                        selectedFileUrl && (
+                                            <div
+                                                className="rounded-2xl border p-3 flex justify-center overflow-hidden"
+                                                style={{
+                                                    backgroundColor: 'var(--surface)',
+                                                    borderColor: 'var(--border)',
+                                                }}
+                                            >
+                                                <PdfPreview
+                                                    url={selectedFileUrl}
+                                                    singlePage={true}
+                                                    loadingText={t.loadingPdf}
+                                                    errorText={t.failedLoadPdf}
+                                                />
+                                            </div>
+                                        )}
+
+                                    {activeTool === 'darkmode' && (
+                                        <div>
+                                            <p
+                                                className="text-[11px] font-bold uppercase tracking-wider mb-2"
+                                                style={{ color: 'var(--text-muted)' }}
+                                            >
+                                                {t.conversionMode}
+                                            </p>
+                                            <div
+                                                className="grid grid-cols-3 gap-1 p-1 rounded-xl border"
+                                                style={{
+                                                    backgroundColor: 'var(--surface)',
+                                                    borderColor: 'var(--border)',
+                                                }}
+                                            >
+                                                {(['smart', 'standard', 'raster'] as ConversionMode[]).map(
+                                                    (mode) => {
+                                                        const active = conversionMode === mode;
+                                                        return (
+                                                            <button
+                                                                key={mode}
+                                                                type="button"
+                                                                onClick={() => setConversionMode(mode)}
+                                                                className="h-10 rounded-lg text-xs font-bold transition-colors"
+                                                                style={{
+                                                                    backgroundColor: active
+                                                                        ? 'var(--accent)'
+                                                                        : 'transparent',
+                                                                    color: active
+                                                                        ? 'var(--accent-on)'
+                                                                        : 'var(--text-secondary)',
+                                                                }}
+                                                            >
+                                                                {mode === 'smart'
+                                                                    ? t.modeSmartShort
+                                                                    : mode === 'standard'
+                                                                      ? t.modeStandardShort
+                                                                      : t.modeRasterShort}
+                                                            </button>
+                                                        );
+                                                    }
+                                                )}
+                                            </div>
+                                            <p className="text-xs mt-1.5" style={{ color: 'var(--text-muted)' }}>
+                                                {conversionMode === 'smart'
+                                                    ? t.modeSmartHint
+                                                    : conversionMode === 'standard'
+                                                      ? t.modeStandardHint
+                                                      : t.modeRasterHint}
+                                            </p>
+                                        </div>
+                                    )}
+
+                                    {activeTool === 'rotate' && (
+                                        <div>
+                                            <p
+                                                className="text-[11px] font-bold uppercase tracking-wider mb-2"
+                                                style={{ color: 'var(--text-muted)' }}
+                                            >
+                                                {t.rotationLabel}
+                                            </p>
+                                            <div
+                                                className="grid grid-cols-3 gap-1 p-1 rounded-xl border"
+                                                style={{
+                                                    backgroundColor: 'var(--surface)',
+                                                    borderColor: 'var(--border)',
+                                                }}
+                                            >
+                                                {([90, 180, 270] as const).map((deg) => {
+                                                    const active = rotationAngle === deg;
+                                                    return (
+                                                        <button
+                                                            key={deg}
+                                                            type="button"
+                                                            onClick={() => setRotationAngle(deg)}
+                                                            className="h-10 rounded-lg text-xs font-bold"
+                                                            style={{
+                                                                backgroundColor: active
+                                                                    ? 'var(--accent)'
+                                                                    : 'transparent',
+                                                                color: active
+                                                                    ? 'var(--accent-on)'
+                                                                    : 'var(--text-secondary)',
+                                                            }}
+                                                        >
+                                                            +{deg}°
+                                                        </button>
+                                                    );
+                                                })}
+                                            </div>
+                                        </div>
+                                    )}
+
+                                    {(activeTool === 'unlock' || activeTool === 'protect') && (
+                                        <div>
+                                            <p
+                                                className="text-[11px] font-bold uppercase tracking-wider mb-2"
+                                                style={{ color: 'var(--text-muted)' }}
+                                            >
+                                                {t.passwordLabel}
+                                            </p>
+                                            <div
+                                                className="flex items-center rounded-xl border px-3 h-12 gap-2"
+                                                style={{
+                                                    backgroundColor: 'var(--surface)',
+                                                    borderColor: 'var(--border)',
+                                                }}
+                                            >
+                                                <input
+                                                    type={showPassword ? 'text' : 'password'}
+                                                    value={passwordInput}
+                                                    onChange={(e) => setPasswordInput(e.target.value)}
+                                                    placeholder={t.passwordPlaceholder}
+                                                    className="flex-1 bg-transparent outline-none text-sm"
+                                                    style={{ color: 'var(--text)' }}
+                                                />
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setShowPassword((v) => !v)}
+                                                    className="p-1.5"
+                                                    style={{ color: 'var(--text-muted)' }}
+                                                >
+                                                    {showPassword ? (
+                                                        <Icons.EyeOff className="w-4 h-4" />
+                                                    ) : (
+                                                        <Icons.Eye className="w-4 h-4" />
+                                                    )}
+                                                </button>
+                                            </div>
+                                        </div>
+                                    )}
+                                </div>
+                            )}
+
+                            {/* Output Filename Input (single file or merge) */}
+                            {!(activeTool === 'darkmode' && selectedFiles.length > 1) && (
+                                <div>
+                                    <p
+                                        className="text-[11px] font-bold uppercase tracking-wider mb-2"
+                                        style={{ color: 'var(--text-muted)' }}
+                                    >
+                                        {activeTool === 'pdf2image'
+                                            ? t.outputFilePrefix
+                                            : t.outputFilename}
+                                    </p>
+                                    <input
+                                        type="text"
+                                        value={outputFilename}
+                                        onChange={(e) => setOutputFilename(e.target.value)}
+                                        className="w-full h-12 rounded-xl border px-3.5 text-sm outline-none"
+                                        style={{
+                                            backgroundColor: 'var(--surface)',
+                                            borderColor: 'var(--border)',
+                                            color: 'var(--text)',
+                                        }}
+                                    />
+                                </div>
+                            )}
+
+                            {errorMsg && (
+                                <div
+                                    className="rounded-xl border px-4 py-3 text-xs font-medium"
+                                    style={{
+                                        backgroundColor: 'var(--danger-soft)',
+                                        borderColor: 'var(--danger-border)',
+                                        color: 'var(--danger)',
+                                    }}
+                                >
+                                    {errorMsg}
+                                </div>
+                            )}
+
+                            {/* Execute CTA */}
+                            <button
+                                type="button"
+                                onClick={handleExecute}
+                                disabled={isProcessing}
+                                className="w-full h-14 rounded-2xl font-bold text-sm sm:text-base flex items-center justify-center gap-2 transition-opacity disabled:opacity-60"
+                                style={{
+                                    backgroundColor: 'var(--accent)',
+                                    color: 'var(--accent-on)',
+                                }}
+                            >
+                                {isProcessing ? (
+                                    <span>{progressText || t.processing}</span>
+                                ) : (
+                                    <>
+                                        {renderToolIcon(activeTool, 'w-5 h-5')}
+                                        <span>
+                                            {activeTool === 'split'
+                                                ? `${t.extractSelectedPages} (${selectedPages.size})`
+                                                : activeTool === 'pdf2image'
+                                                  ? `${t.convertToImages} (${selectedPages.size})`
+                                                  : activeTool === 'darkmode' &&
+                                                      selectedFiles.length > 1
+                                                    ? `${t.convertAll} (${selectedFiles.length})`
+                                                    : activeTool === 'darkmode'
+                                                      ? t.convertButton
+                                                      : t[getToolTitleKey(activeTool)]}
+                                        </span>
+                                    </>
+                                )}
+                            </button>
+                        </div>
+                    )}
+                </main>
+
+                {/* Page Preview Modal */}
+                {previewModalPage !== null && (
+                    <div
+                        className="fixed inset-0 z-50 flex flex-col"
+                        style={{ backgroundColor: 'var(--viewer-bg)' }}
+                    >
+                        <div className="flex items-center justify-between px-4 py-3 border-b border-white/10">
+                            <span className="text-sm font-bold text-white">
+                                {t.pagePreviewTitle} ({previewModalPage} / {totalPages})
+                            </span>
+                            <button
+                                type="button"
+                                onClick={() => setPreviewModalPage(null)}
+                                className="w-10 h-10 rounded-xl bg-white/10 text-white flex items-center justify-center"
+                            >
+                                <Icons.Close className="w-5 h-5" />
+                            </button>
+                        </div>
+
+                        <div className="flex-1 flex items-center justify-center p-4 overflow-hidden">
+                            {highResPreviewUrl ? (
+                                <img
+                                    src={highResPreviewUrl}
+                                    alt={`Page ${previewModalPage}`}
+                                    className="max-w-full max-h-full object-contain rounded-lg"
+                                />
+                            ) : (
+                                <div className="text-white/60 text-sm">{t.loadingPages}</div>
+                            )}
+                        </div>
+
+                        <div className="flex items-center justify-between gap-3 px-4 py-4 border-t border-white/10">
+                            <button
+                                type="button"
+                                disabled={previewModalPage <= 1}
+                                onClick={() => openPagePreview(previewModalPage - 1)}
+                                className="w-11 h-11 rounded-xl bg-white/10 text-white flex items-center justify-center disabled:opacity-30"
+                            >
+                                <Icons.ChevronLeft className="w-5 h-5" />
+                            </button>
+
+                            <button
+                                type="button"
+                                onClick={() => togglePageSelection(previewModalPage)}
+                                className="flex-1 max-w-xs h-11 rounded-xl font-bold text-xs text-white flex items-center justify-center gap-2 border"
+                                style={{
+                                    backgroundColor: selectedPages.has(previewModalPage)
+                                        ? '#1C1C21'
+                                        : 'var(--accent)',
+                                    borderColor: selectedPages.has(previewModalPage)
+                                        ? '#3A3A44'
+                                        : 'var(--accent)',
+                                }}
+                            >
+                                {selectedPages.has(previewModalPage)
+                                    ? t.deselectThisPage
+                                    : t.selectThisPage}
+                            </button>
+
+                            <button
+                                type="button"
+                                disabled={previewModalPage >= totalPages}
+                                onClick={() => openPagePreview(previewModalPage + 1)}
+                                className="w-11 h-11 rounded-xl bg-white/10 text-white flex items-center justify-center disabled:opacity-30"
+                            >
+                                <Icons.ChevronRight className="w-5 h-5" />
+                            </button>
+                        </div>
+                    </div>
+                )}
+
+                <BottomAdBar />
+            </div>
+        );
+    }
+
+    // =========================================================
+    // VIEW: SINGLE PDF RESULT
+    // =========================================================
+    if (view === 'result' && singleResult) {
+        return (
+            <div className="min-h-screen flex flex-col pb-24" style={{ backgroundColor: 'var(--bg)' }}>
+                <AppHeader
+                    title={t.resultTitle}
+                    subtitle={singleResult.filename}
+                    backIcon={singleResult.fromHistory ? 'arrow' : 'home'}
+                    onBack={() => setView(singleResult.fromHistory ? 'history' : 'home')}
+                />
+
+                <main className="max-w-3xl w-full mx-auto px-4 pt-5 flex-1 flex flex-col gap-5">
+                    <div className="grid grid-cols-2 gap-2.5">
+                        <button
+                            type="button"
+                            onClick={() =>
+                                download(singleResult.blob, singleResult.filename, 'application/pdf')
+                            }
+                            className="h-12 rounded-xl font-bold text-sm flex items-center justify-center gap-2"
+                            style={{
+                                backgroundColor: 'var(--accent)',
+                                color: 'var(--accent-on)',
+                            }}
+                        >
+                            <Icons.Download className="w-4 h-4" />
+                            {t.saveToDevice}
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() =>
+                                shareOrDownloadBlob(
+                                    singleResult.blob,
+                                    singleResult.filename,
+                                    'application/pdf'
+                                )
+                            }
+                            className="h-12 rounded-xl border font-bold text-sm flex items-center justify-center gap-2"
+                            style={{
+                                backgroundColor: 'var(--surface)',
+                                borderColor: 'var(--border)',
+                                color: 'var(--text)',
+                            }}
+                        >
+                            <Icons.Share className="w-4 h-4" />
+                            {t.shareFile}
+                        </button>
+                    </div>
+
+                    <div
+                        className="rounded-2xl border p-4"
+                        style={{
+                            backgroundColor: 'var(--surface)',
+                            borderColor: 'var(--border)',
+                        }}
+                    >
+                        <PdfPreview
+                            url={singleResult.url}
+                            loadingText={t.loadingPdf}
+                            errorText={t.failedLoadPdf}
+                        />
+                    </div>
+                </main>
+
+                <BottomAdBar />
+            </div>
+        );
+    }
+
+    // =========================================================
+    // VIEW: BATCH RESULT
+    // =========================================================
+    if (view === 'batch-result') {
+        const successItems = batchResults.filter((r) => r.success);
+        const failCount = batchResults.length - successItems.length;
+
+        return (
+            <div className="min-h-screen flex flex-col pb-24" style={{ backgroundColor: 'var(--bg)' }}>
+                <AppHeader
+                    title={t.batchComplete}
+                    backIcon="home"
+                    onBack={() => setView('home')}
+                />
+
+                <main className="max-w-3xl w-full mx-auto px-4 pt-5 flex-1 flex flex-col gap-4">
+                    <div className="flex gap-2.5">
+                        <div
+                            className="flex-1 rounded-xl border py-3 px-4 text-center text-sm font-bold"
+                            style={{
+                                backgroundColor: 'var(--success-soft)',
+                                borderColor: 'var(--success-border)',
+                                color: 'var(--success)',
+                            }}
+                        >
+                            {successItems.length} {t.successCount}
+                        </div>
+                        {failCount > 0 && (
+                            <div
+                                className="flex-1 rounded-xl border py-3 px-4 text-center text-sm font-bold"
+                                style={{
+                                    backgroundColor: 'var(--danger-soft)',
+                                    borderColor: 'var(--danger-border)',
+                                    color: 'var(--danger)',
+                                }}
+                            >
+                                {failCount} {t.failedCount}
+                            </div>
+                        )}
+                    </div>
+
+                    {successItems.length > 0 && (
+                        <button
+                            type="button"
+                            onClick={() => {
+                                successItems.forEach((item) => {
+                                    if (item.blob) download(item.blob, item.filename, 'application/pdf');
+                                });
+                            }}
+                            className="w-full h-12 rounded-xl font-bold text-sm flex items-center justify-center gap-2"
+                            style={{
+                                backgroundColor: 'var(--accent)',
+                                color: 'var(--accent-on)',
+                            }}
+                        >
+                            <Icons.Download className="w-4 h-4" />
+                            {t.saveAllToDevice}
+                        </button>
+                    )}
+
+                    <div className="flex flex-col gap-2.5">
+                        {batchResults.map((item, idx) => (
+                            <div
+                                key={`${item.filename}-${idx}`}
+                                className="rounded-2xl border p-3.5 flex items-center justify-between gap-3"
+                                style={{
+                                    backgroundColor: item.success
+                                        ? 'var(--surface)'
+                                        : 'var(--danger-soft)',
+                                    borderColor: item.success
+                                        ? 'var(--border)'
+                                        : 'var(--danger-border)',
+                                }}
+                            >
+                                <button
+                                    type="button"
+                                    disabled={!item.success || !item.blob || !item.url}
+                                    onClick={() => {
+                                        if (item.blob && item.url) {
+                                            setSingleResult({
+                                                filename: item.filename,
+                                                blob: item.blob,
+                                                url: item.url,
+                                                fromHistory: false,
+                                            });
+                                            setView('result');
+                                        }
+                                    }}
+                                    className="flex-1 min-w-0 text-left"
+                                >
+                                    <p
+                                        className="text-sm font-semibold truncate"
+                                        style={{ color: 'var(--text)' }}
+                                    >
+                                        {item.filename}
+                                    </p>
+                                    <p
+                                        className="text-[11px] mt-0.5"
+                                        style={{ color: 'var(--text-muted)' }}
+                                    >
+                                        {item.success ? t.tapToPreview : item.error}
+                                    </p>
+                                </button>
+                                {item.success && item.blob && (
+                                    <button
+                                        type="button"
+                                        onClick={() =>
+                                            download(item.blob!, item.filename, 'application/pdf')
+                                        }
+                                        className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0"
+                                        style={{
+                                            backgroundColor: 'var(--surface-elevated)',
+                                            color: 'var(--accent)',
+                                        }}
+                                    >
+                                        <Icons.Download className="w-4 h-4" />
+                                    </button>
+                                )}
+                            </div>
+                        ))}
+                    </div>
+                </main>
+
+                <BottomAdBar />
+            </div>
+        );
+    }
+
+    // =========================================================
+    // VIEW: IMAGE EXPORT RESULT
+    // =========================================================
+    if (view === 'image-result' && imageResult) {
+        const badge =
+            imageResult.format === 'png'
+                ? 'PNG'
+                : `${imageResult.format.toUpperCase()} ${imageResult.quality}%`;
+        const activeModalImg =
+            imageModalIdx !== null ? imageResult.images[imageModalIdx] : null;
+
+        return (
+            <div className="min-h-screen flex flex-col pb-24" style={{ backgroundColor: 'var(--bg)' }}>
+                <AppHeader
+                    title={t.imageResultTitle}
+                    subtitle={`${imageResult.images.length} ${t.imagesGenerated}`}
+                    backIcon={imageResult.fromHistory ? 'arrow' : 'home'}
+                    onBack={() => setView(imageResult.fromHistory ? 'history' : 'home')}
+                    rightSlot={
+                        <span
+                            className="px-2.5 py-1 rounded-full text-[11px] font-bold border"
+                            style={{
+                                backgroundColor: 'var(--accent-soft)',
+                                borderColor: 'var(--accent-border)',
+                                color: 'var(--accent)',
+                            }}
+                        >
+                            {badge}
+                        </span>
+                    }
+                />
+
+                <main className="max-w-3xl w-full mx-auto px-4 pt-5 flex-1 flex flex-col gap-4">
+                    <button
+                        type="button"
+                        onClick={() => {
+                            imageResult.images.forEach((im) =>
+                                download(im.blob, im.filename, im.mimeType)
+                            );
+                        }}
+                        className="w-full h-12 rounded-xl font-bold text-sm flex items-center justify-center gap-2"
+                        style={{
+                            backgroundColor: 'var(--accent)',
+                            color: 'var(--accent-on)',
+                        }}
+                    >
+                        <Icons.Download className="w-4 h-4" />
+                        {t.saveAllToDevice}
+                    </button>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                        {imageResult.images.map((item, idx) => (
+                            <div
+                                key={`${item.pageNumber}-${idx}`}
+                                className="rounded-2xl border overflow-hidden flex flex-col"
+                                style={{
+                                    backgroundColor: 'var(--surface)',
+                                    borderColor: 'var(--border)',
+                                }}
+                            >
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setImageZoom(1);
+                                        setImageModalIdx(idx);
+                                    }}
+                                    className="relative aspect-[4/5] w-full overflow-hidden"
+                                    style={{ backgroundColor: 'var(--surface-elevated)' }}
+                                >
+                                    <img
+                                        src={item.url}
+                                        alt={item.filename}
+                                        className="w-full h-full object-cover"
+                                    />
+                                    <span className="absolute bottom-1.5 left-1.5 bg-black/75 text-white text-[10px] font-bold px-1.5 py-0.5 rounded">
+                                        P.{item.pageNumber}
+                                    </span>
+                                    <span className="absolute top-1.5 right-1.5 w-6 h-6 rounded-full bg-black/65 text-white flex items-center justify-center">
+                                        <Icons.Expand className="w-3 h-3" />
+                                    </span>
+                                </button>
+
+                                <div className="p-2.5 flex flex-col gap-1.5">
+                                    <p
+                                        className="text-xs font-semibold truncate"
+                                        style={{ color: 'var(--text)' }}
+                                    >
+                                        {item.filename}
+                                    </p>
+                                    <p className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                                        {item.width} x {item.height}
+                                    </p>
+                                    <div className="grid grid-cols-2 gap-1.5 mt-1">
+                                        <button
+                                            type="button"
+                                            onClick={() =>
+                                                download(item.blob, item.filename, item.mimeType)
+                                            }
+                                            className="h-8 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1"
+                                            style={{
+                                                backgroundColor: 'var(--surface-elevated)',
+                                                color: 'var(--accent)',
+                                            }}
+                                        >
+                                            <Icons.Download className="w-3.5 h-3.5" />
+                                            {t.saveImage}
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() =>
+                                                shareOrDownloadBlob(
+                                                    item.blob,
+                                                    item.filename,
+                                                    item.mimeType
+                                                )
+                                            }
+                                            className="h-8 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1"
+                                            style={{
+                                                backgroundColor: 'var(--surface-elevated)',
+                                                color: 'var(--text)',
+                                            }}
+                                        >
+                                            <Icons.Share className="w-3.5 h-3.5" />
+                                            {t.shareImage}
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
+                        ))}
+                    </div>
+                </main>
+
+                {/* Full-screen Zoomable Image Modal */}
+                {activeModalImg && (
+                    <div
+                        className="fixed inset-0 z-50 flex flex-col"
+                        style={{ backgroundColor: 'var(--viewer-bg)' }}
+                    >
+                        <div className="flex items-center justify-between px-4 py-3 border-b border-white/10">
+                            <div className="min-w-0">
+                                <p className="text-sm font-bold text-white truncate">
+                                    {activeModalImg.filename}
+                                </p>
+                                <p className="text-xs text-white/60">
+                                    P.{activeModalImg.pageNumber} ({activeModalImg.width} x{' '}
+                                    {activeModalImg.height})
+                                </p>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => setImageModalIdx(null)}
+                                className="w-10 h-10 rounded-xl bg-white/10 text-white flex items-center justify-center"
+                            >
+                                <Icons.Close className="w-5 h-5" />
+                            </button>
+                        </div>
+
+                        <div className="flex-1 overflow-auto flex items-center justify-center p-4">
+                            <img
+                                src={activeModalImg.url}
+                                alt={activeModalImg.filename}
+                                style={{
+                                    transform: `scale(${imageZoom})`,
+                                    transformOrigin: 'center center',
+                                    transition: 'transform 150ms ease',
+                                }}
+                                className="max-w-full max-h-full object-contain"
+                            />
+                        </div>
+
+                        <div className="flex items-center justify-between gap-2 px-4 py-3 border-t border-white/10">
+                            <button
+                                type="button"
+                                disabled={imageModalIdx === null || imageModalIdx <= 0}
+                                onClick={() => {
+                                    setImageZoom(1);
+                                    setImageModalIdx((i) => (i !== null && i > 0 ? i - 1 : i));
+                                }}
+                                className="w-11 h-11 rounded-xl bg-white/10 text-white flex items-center justify-center disabled:opacity-30"
+                            >
+                                <Icons.ChevronLeft className="w-5 h-5" />
+                            </button>
+
+                            <div className="flex items-center gap-2">
+                                <button
+                                    type="button"
+                                    onClick={() => setImageZoom((z) => Math.max(0.5, z - 0.5))}
+                                    className="w-9 h-9 rounded-lg bg-white/10 text-white flex items-center justify-center"
+                                >
+                                    <Icons.Minus className="w-4 h-4" />
+                                </button>
+                                <span className="text-xs font-bold text-white min-w-[44px] text-center">
+                                    {Math.round(imageZoom * 100)}%
+                                </span>
+                                <button
+                                    type="button"
+                                    onClick={() => setImageZoom((z) => Math.min(4, z + 0.5))}
+                                    className="w-9 h-9 rounded-lg bg-white/10 text-white flex items-center justify-center"
+                                >
+                                    <Icons.Plus className="w-4 h-4" />
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() =>
+                                        download(
+                                            activeModalImg.blob,
+                                            activeModalImg.filename,
+                                            activeModalImg.mimeType
+                                        )
+                                    }
+                                    className="h-9 px-3 rounded-lg bg-white/15 text-white text-xs font-bold flex items-center gap-1.5 ml-2"
+                                >
+                                    <Icons.Download className="w-4 h-4" />
+                                    {t.saveImage}
+                                </button>
+                            </div>
+
+                            <button
+                                type="button"
+                                disabled={
+                                    imageModalIdx === null ||
+                                    imageModalIdx >= imageResult.images.length - 1
+                                }
+                                onClick={() => {
+                                    setImageZoom(1);
+                                    setImageModalIdx((i) =>
+                                        i !== null && i < imageResult.images.length - 1 ? i + 1 : i
+                                    );
+                                }}
+                                className="w-11 h-11 rounded-xl bg-white/10 text-white flex items-center justify-center disabled:opacity-30"
+                            >
+                                <Icons.ChevronRight className="w-5 h-5" />
+                            </button>
+                        </div>
+                    </div>
+                )}
+
+                <BottomAdBar />
+            </div>
+        );
+    }
+
+    // =========================================================
+    // VIEW: DEDICATED HISTORY SCREEN
+    // =========================================================
+    if (view === 'history') {
+        return (
+            <div className="min-h-screen flex flex-col pb-24" style={{ backgroundColor: 'var(--bg)' }}>
+                <AppHeader
+                    title={t.historyTitle}
+                    subtitle={
+                        history.length > 0
+                            ? `${history.length} ${t.historyCountSuffix}`
+                            : undefined
+                    }
+                    onBack={() => setView('home')}
+                    rightSlot={
+                        history.length > 0 ? (
+                            <button
+                                type="button"
+                                onClick={clearAllHistory}
+                                aria-label={t.clearHistory}
+                                className="w-11 h-11 rounded-xl border flex items-center justify-center"
+                                style={{
+                                    backgroundColor: 'var(--surface)',
+                                    borderColor: 'var(--border)',
+                                    color: 'var(--danger)',
+                                }}
+                            >
+                                <Icons.Trash className="w-5 h-5" />
+                            </button>
+                        ) : undefined
+                    }
+                />
+
+                <main className="max-w-3xl w-full mx-auto px-4 pt-5 flex-1">
+                    {history.length === 0 ? (
+                        <div className="py-24 flex flex-col items-center justify-center text-center px-6">
+                            <div
+                                className="w-16 h-16 rounded-2xl border flex items-center justify-center mb-4"
+                                style={{
+                                    backgroundColor: 'var(--surface)',
+                                    borderColor: 'var(--border)',
+                                    color: 'var(--text-muted)',
+                                }}
+                            >
+                                <Icons.History className="w-7 h-7" />
+                            </div>
+                            <p className="text-base font-bold" style={{ color: 'var(--text)' }}>
+                                {t.historyEmpty}
+                            </p>
+                            <p
+                                className="text-xs mt-1.5 max-w-xs leading-relaxed"
+                                style={{ color: 'var(--text-muted)' }}
+                            >
+                                {t.historyEmptyHint}
+                            </p>
+                        </div>
+                    ) : (
+                        <div className="flex flex-col gap-3">
+                            {history.map((item) => (
+                                <div
+                                    key={item.id}
+                                    className="rounded-2xl border overflow-hidden"
+                                    style={{
+                                        backgroundColor: 'var(--surface)',
+                                        borderColor: 'var(--border)',
+                                    }}
+                                >
+                                    <button
+                                        type="button"
+                                        onClick={() => previewHistoryRecord(item)}
+                                        className="w-full p-4 flex items-center gap-3 text-left"
+                                    >
+                                        <div
+                                            className="w-11 h-11 rounded-xl border flex items-center justify-center shrink-0"
+                                            style={{
+                                                backgroundColor: 'var(--accent-soft)',
+                                                borderColor: 'var(--accent-border)',
+                                                color: 'var(--accent)',
+                                            }}
+                                        >
+                                            {item.fileType === 'image' ? (
+                                                <Icons.Images className="w-5 h-5" />
+                                            ) : (
+                                                <Icons.DocumentText className="w-5 h-5" />
+                                            )}
+                                        </div>
+                                        <div className="min-w-0 flex-1">
+                                            <p
+                                                className="text-sm font-bold truncate"
+                                                style={{ color: 'var(--text)' }}
+                                            >
+                                                {item.filename}
+                                            </p>
+                                            <div className="flex flex-wrap items-center gap-2 mt-1">
+                                                <span
+                                                    className="px-2 py-0.5 rounded-md text-[10px] font-bold"
+                                                    style={{
+                                                        backgroundColor: 'var(--badge-bg)',
+                                                        color: 'var(--badge-text)',
+                                                    }}
+                                                >
+                                                    {t[getToolTitleKey(item.tool)]}
+                                                </span>
+                                                <span
+                                                    className="text-[11px]"
+                                                    style={{ color: 'var(--text-muted)' }}
+                                                >
+                                                    {new Date(item.date).toLocaleString()}
+                                                </span>
+                                            </div>
+                                        </div>
+                                    </button>
+
+                                    <div
+                                        className="border-t px-3 py-2 flex items-center gap-2"
+                                        style={{ borderColor: 'var(--border)' }}
+                                    >
+                                        <button
+                                            type="button"
+                                            onClick={() => previewHistoryRecord(item)}
+                                            className="flex-1 h-10 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5"
+                                            style={{
+                                                backgroundColor: 'var(--surface-elevated)',
+                                                color: 'var(--accent)',
+                                            }}
+                                        >
+                                            <Icons.Eye className="w-4 h-4" />
+                                            {t.preview}
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => shareHistoryRecord(item)}
+                                            className="flex-1 h-10 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5"
+                                            style={{
+                                                backgroundColor: 'var(--surface-elevated)',
+                                                color: 'var(--text)',
+                                            }}
+                                        >
+                                            <Icons.Share className="w-4 h-4" />
+                                            {t.reshare}
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => deleteHistoryRecord(item.id)}
+                                            aria-label={t.deleteItem}
+                                            className="w-10 h-10 rounded-lg flex items-center justify-center shrink-0"
+                                            style={{
+                                                backgroundColor: 'var(--surface-elevated)',
+                                                color: 'var(--danger)',
+                                            }}
+                                        >
+                                            <Icons.Trash className="w-4 h-4" />
+                                        </button>
+                                    </div>
+                                </div>
+                            ))}
+                        </div>
+                    )}
+                </main>
+
+                <BottomAdBar />
+            </div>
+        );
+    }
+
+    // =========================================================
+    // VIEW: DEDICATED SETTINGS SCREEN
+    // =========================================================
+    return (
+        <div className="min-h-screen flex flex-col pb-24" style={{ backgroundColor: 'var(--bg)' }}>
+            <AppHeader title={t.settingsTitle} onBack={() => setView('home')} />
+
+            <main className="max-w-3xl w-full mx-auto px-4 pt-5 flex-1 flex flex-col gap-5">
+                {/* Appearance */}
+                <section className="flex flex-col gap-2">
+                    <span
+                        className="text-[11px] font-bold uppercase tracking-widest px-1"
+                        style={{ color: 'var(--text-muted)' }}
+                    >
+                        {t.appearanceSettings}
+                    </span>
+                    <div
+                        className="rounded-2xl border p-4 flex flex-col gap-3"
+                        style={{
+                            backgroundColor: 'var(--surface)',
+                            borderColor: 'var(--border)',
+                        }}
+                    >
+                        <span className="text-sm font-semibold" style={{ color: 'var(--text)' }}>
+                            {t.themeSetting}
+                        </span>
+                        <div
+                            className="grid grid-cols-3 gap-1 p-1 rounded-xl border"
+                            style={{
+                                backgroundColor: 'var(--surface-elevated)',
+                                borderColor: 'var(--border)',
+                            }}
+                        >
+                            {(
+                                [
+                                    { value: 'system' as ThemePreference, label: t.themeSystem, icon: <Icons.Monitor className="w-4 h-4" /> },
+                                    { value: 'light' as ThemePreference, label: t.themeLight, icon: <Icons.Sun className="w-4 h-4" /> },
+                                    { value: 'dark' as ThemePreference, label: t.themeDark, icon: <Icons.Moon className="w-4 h-4" /> },
+                                ]
+                            ).map((opt) => {
+                                const active = themePref === opt.value;
+                                return (
+                                    <button
+                                        key={opt.value}
+                                        type="button"
+                                        onClick={() => handleThemeChange(opt.value)}
+                                        className="h-10 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-colors"
+                                        style={{
+                                            backgroundColor: active ? 'var(--accent)' : 'transparent',
+                                            color: active
+                                                ? 'var(--accent-on)'
+                                                : 'var(--text-secondary)',
+                                        }}
+                                    >
+                                        {opt.icon}
+                                        <span>{opt.label}</span>
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    </div>
+                </section>
+
+                {/* General (Language) */}
+                <section className="flex flex-col gap-2">
+                    <span
+                        className="text-[11px] font-bold uppercase tracking-widest px-1"
+                        style={{ color: 'var(--text-muted)' }}
+                    >
+                        {t.generalSettings}
+                    </span>
+                    <div
+                        className="rounded-2xl border p-4 flex flex-col gap-3"
+                        style={{
+                            backgroundColor: 'var(--surface)',
+                            borderColor: 'var(--border)',
+                        }}
+                    >
+                        <span className="text-sm font-semibold" style={{ color: 'var(--text)' }}>
+                            {t.languageSetting}
+                        </span>
+                        <div
+                            className="grid grid-cols-2 gap-1 p-1 rounded-xl border"
+                            style={{
+                                backgroundColor: 'var(--surface-elevated)',
+                                borderColor: 'var(--border)',
+                            }}
+                        >
+                            {(
+                                [
+                                    { code: 'ja' as Language, label: '日本語 (JA)' },
+                                    { code: 'en' as Language, label: 'English (EN)' },
+                                ]
+                            ).map((opt) => {
+                                const active = lang === opt.code;
+                                return (
+                                    <button
+                                        key={opt.code}
+                                        type="button"
+                                        onClick={() => handleLanguageChange(opt.code)}
+                                        className="h-10 rounded-lg text-xs font-bold transition-colors"
+                                        style={{
+                                            backgroundColor: active ? 'var(--accent)' : 'transparent',
+                                            color: active
+                                                ? 'var(--accent-on)'
+                                                : 'var(--text-secondary)',
+                                        }}
+                                    >
+                                        {opt.label}
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    </div>
+                </section>
+
+                {/* Conversion Settings */}
+                <section className="flex flex-col gap-2">
+                    <span
+                        className="text-[11px] font-bold uppercase tracking-widest px-1"
+                        style={{ color: 'var(--text-muted)' }}
+                    >
+                        {t.conversionSettings}
+                    </span>
+                    <div
+                        className="rounded-2xl border overflow-hidden"
+                        style={{
+                            backgroundColor: 'var(--surface)',
+                            borderColor: 'var(--border)',
+                        }}
+                    >
+                        <div className="p-4 flex flex-col gap-2">
+                            <span className="text-sm font-semibold" style={{ color: 'var(--text)' }}>
+                                {t.fileSuffix}
+                            </span>
+                            <input
+                                type="text"
+                                value={suffix}
+                                onChange={(e) => handleSuffixChange(e.target.value)}
+                                placeholder={t.suffixPlaceholder}
+                                className="h-11 rounded-xl border px-3 text-sm outline-none"
+                                style={{
+                                    backgroundColor: 'var(--surface-elevated)',
+                                    borderColor: 'var(--border)',
+                                    color: 'var(--text)',
+                                }}
+                            />
+                            <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                                {t.suffixHint}
+                            </span>
+                        </div>
+
+                        <div className="h-px mx-4" style={{ backgroundColor: 'var(--border)' }} />
+
+                        <div className="p-4 flex flex-col gap-3">
+                            <span className="text-sm font-semibold" style={{ color: 'var(--text)' }}>
+                                {t.defaultMode}
+                            </span>
+                            <div
+                                className="grid grid-cols-3 gap-1 p-1 rounded-xl border"
+                                style={{
+                                    backgroundColor: 'var(--surface-elevated)',
+                                    borderColor: 'var(--border)',
+                                }}
+                            >
+                                {(['smart', 'standard', 'raster'] as ConversionMode[]).map((mode) => {
+                                    const active = defaultMode === mode;
+                                    return (
+                                        <button
+                                            key={mode}
+                                            type="button"
+                                            onClick={() => handleDefaultModeChange(mode)}
+                                            className="h-10 rounded-lg text-xs font-bold transition-colors"
+                                            style={{
+                                                backgroundColor: active
+                                                    ? 'var(--accent)'
+                                                    : 'transparent',
+                                                color: active
+                                                    ? 'var(--accent-on)'
+                                                    : 'var(--text-secondary)',
+                                            }}
+                                        >
+                                            {mode === 'smart'
+                                                ? t.modeSmartShort
+                                                : mode === 'standard'
+                                                  ? t.modeStandardShort
+                                                  : t.modeRasterShort}
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                        </div>
+                    </div>
+                </section>
+
+                {/* Data */}
+                <section className="flex flex-col gap-2">
+                    <span
+                        className="text-[11px] font-bold uppercase tracking-widest px-1"
+                        style={{ color: 'var(--text-muted)' }}
+                    >
+                        {t.dataSettings}
+                    </span>
+                    <button
+                        type="button"
+                        onClick={() => setView('history')}
+                        className="rounded-2xl border p-4 flex items-center justify-between text-left"
+                        style={{
+                            backgroundColor: 'var(--surface)',
+                            borderColor: 'var(--border)',
+                        }}
+                    >
+                        <div className="flex items-center gap-3">
+                            <Icons.History className="w-5 h-5" style={{ color: 'var(--accent)' }} />
+                            <div>
+                                <p className="text-sm font-semibold" style={{ color: 'var(--text)' }}>
+                                    {t.conversionHistory}
+                                </p>
+                                <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                                    {history.length} {t.historyCountSuffix}
+                                </p>
+                            </div>
+                        </div>
+                        <Icons.ChevronRight className="w-4 h-4" style={{ color: 'var(--text-muted)' }} />
+                    </button>
+                </section>
+
+                {/* About */}
+                <section className="flex flex-col gap-2">
+                    <span
+                        className="text-[11px] font-bold uppercase tracking-widest px-1"
+                        style={{ color: 'var(--text-muted)' }}
+                    >
+                        {t.aboutApp}
+                    </span>
+                    <div
+                        className="rounded-2xl border p-4 flex items-start gap-3"
+                        style={{
+                            backgroundColor: 'var(--surface)',
+                            borderColor: 'var(--border)',
+                        }}
+                    >
+                        <Icons.Shield
+                            className="w-5 h-5 mt-0.5 shrink-0"
+                            style={{ color: 'var(--success)' }}
+                        />
+                        <div>
+                            <p className="text-sm font-semibold" style={{ color: 'var(--text)' }}>
+                                {t.privacyTitle}
+                            </p>
+                            <p className="text-xs mt-1 leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                                {t.privacyDesc}
+                            </p>
+                        </div>
+                    </div>
+                </section>
+            </main>
+
+            <BottomAdBar />
+        </div>
+    );
+}
