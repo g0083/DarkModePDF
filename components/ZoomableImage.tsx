@@ -20,6 +20,10 @@ const clampValue = (value: number, min: number, max: number) => {
     return Math.min(Math.max(value, min), max);
 };
 
+// Reject single-frame focal-point teleports caused by Android ACTION_POINTER_UP
+// when one finger lifts slightly before the other.
+const MAX_FRAME_FOCAL_JUMP_PX = 45;
+
 export default function ZoomableImage({
     uri,
     imageWidth = 0,
@@ -37,15 +41,10 @@ export default function ZoomableImage({
     const translateY = useSharedValue(0);
 
     const isPinching = useSharedValue(false);
-    const pinchStartScale = useSharedValue(1);
-    const pinchStartX = useSharedValue(0);
-    const pinchStartY = useSharedValue(0);
-    const pinchFocalX = useSharedValue(0);
-    const pinchFocalY = useSharedValue(0);
-
-    const panStartX = useSharedValue(0);
-    const panStartY = useSharedValue(0);
-    const panBlockedByPinch = useSharedValue(false);
+    const prevFocalX = useSharedValue(0);
+    const prevFocalY = useSharedValue(0);
+    const prevGestureScale = useSharedValue(1);
+    const hasPrevFrame = useSharedValue(false);
 
     useEffect(() => {
         naturalWidth.value = imageWidth;
@@ -57,8 +56,8 @@ export default function ZoomableImage({
         translateX.value = 0;
         translateY.value = 0;
         isPinching.value = false;
-        panBlockedByPinch.value = false;
-    }, [uri, scale, translateX, translateY, isPinching, panBlockedByPinch]);
+        hasPrevFrame.value = false;
+    }, [uri, scale, translateX, translateY, isPinching, hasPrevFrame]);
 
     const handleLayout = (event: LayoutChangeEvent) => {
         const { width, height } = event.nativeEvent.layout;
@@ -96,35 +95,68 @@ export default function ZoomableImage({
         return { maxX, maxY };
     };
 
+    // Two-finger pinch handles both zoom and pan simultaneously (no 1-finger pan interference)
     const pinchGesture = Gesture.Pinch()
         .onStart((e) => {
             isPinching.value = true;
-            panBlockedByPinch.value = true;
-            pinchStartScale.value = scale.value;
-            pinchStartX.value = translateX.value;
-            pinchStartY.value = translateY.value;
-            pinchFocalX.value = e.focalX - viewWidth.value / 2;
-            pinchFocalY.value = e.focalY - viewHeight.value / 2;
+            if (e.numberOfPointers === 2) {
+                prevFocalX.value = e.focalX - viewWidth.value / 2;
+                prevFocalY.value = e.focalY - viewHeight.value / 2;
+                prevGestureScale.value = e.scale > 0 ? e.scale : 1;
+                hasPrevFrame.value = true;
+            } else {
+                hasPrevFrame.value = false;
+            }
         })
         .onUpdate((e) => {
-            // Ignore trailing 1-finger frames while lifting fingers to avoid focal-point jumps
-            if (e.numberOfPointers < 2) {
+            if (e.numberOfPointers !== 2) {
+                hasPrevFrame.value = false;
                 return;
             }
+
+            const curFocalX = e.focalX - viewWidth.value / 2;
+            const curFocalY = e.focalY - viewHeight.value / 2;
+            const curGestureScale = e.scale > 0 ? e.scale : 1;
+
+            if (!hasPrevFrame.value) {
+                prevFocalX.value = curFocalX;
+                prevFocalY.value = curFocalY;
+                prevGestureScale.value = curGestureScale;
+                hasPrevFrame.value = true;
+                return;
+            }
+
+            const lastFx = prevFocalX.value;
+            const lastFy = prevFocalY.value;
+            const lastGestureScale = prevGestureScale.value;
+
+            const dfx = curFocalX - lastFx;
+            const dfy = curFocalY - lastFy;
+            const scaleFactor = lastGestureScale > 0 ? curGestureScale / lastGestureScale : 1;
+
+            prevFocalX.value = curFocalX;
+            prevFocalY.value = curFocalY;
+            prevGestureScale.value = curGestureScale;
+
+            // Drop single-frame focal-point or scale spikes (e.g. when one finger lifts first)
+            if (
+                Math.abs(dfx) > MAX_FRAME_FOCAL_JUMP_PX ||
+                Math.abs(dfy) > MAX_FRAME_FOCAL_JUMP_PX ||
+                scaleFactor < 0.7 ||
+                scaleFactor > 1.4
+            ) {
+                return;
+            }
+
             const nextScale = clampValue(
-                pinchStartScale.value * e.scale,
+                scale.value * scaleFactor,
                 minScale * 0.85,
                 maxScale
             );
-            const scaleRatio = nextScale / pinchStartScale.value;
+            const actualRatio = scale.value > 0 ? nextScale / scale.value : 1;
 
-            const currentFocalX = e.focalX - viewWidth.value / 2;
-            const currentFocalY = e.focalY - viewHeight.value / 2;
-
-            const rawX =
-                currentFocalX - (pinchFocalX.value - pinchStartX.value) * scaleRatio;
-            const rawY =
-                currentFocalY - (pinchFocalY.value - pinchStartY.value) * scaleRatio;
+            const rawX = curFocalX - (lastFx - translateX.value) * actualRatio;
+            const rawY = curFocalY - (lastFy - translateY.value) * actualRatio;
 
             const { maxX, maxY } = getMaxOffset(Math.max(nextScale, 1));
 
@@ -141,30 +173,7 @@ export default function ZoomableImage({
         })
         .onFinalize(() => {
             isPinching.value = false;
-        });
-
-    const panGesture = Gesture.Pan()
-        .maxPointers(1)
-        .minDistance(4)
-        .onStart(() => {
-            panBlockedByPinch.value = isPinching.value;
-            panStartX.value = translateX.value;
-            panStartY.value = translateY.value;
-        })
-        .onUpdate((e) => {
-            if (isPinching.value || e.numberOfPointers !== 1) {
-                panBlockedByPinch.value = true;
-                return;
-            }
-            if (panBlockedByPinch.value || scale.value <= 1.01) {
-                return;
-            }
-            const { maxX, maxY } = getMaxOffset(scale.value);
-            translateX.value = clampValue(panStartX.value + e.translationX, -maxX, maxX);
-            translateY.value = clampValue(panStartY.value + e.translationY, -maxY, maxY);
-        })
-        .onFinalize(() => {
-            panBlockedByPinch.value = false;
+            hasPrevFrame.value = false;
         });
 
     const doubleTapGesture = Gesture.Tap()
@@ -192,11 +201,7 @@ export default function ZoomableImage({
             }
         });
 
-    const composedGesture = Gesture.Simultaneous(
-        pinchGesture,
-        panGesture,
-        doubleTapGesture
-    );
+    const composedGesture = Gesture.Simultaneous(pinchGesture, doubleTapGesture);
 
     const animatedStyle = useAnimatedStyle(() => ({
         transform: [
