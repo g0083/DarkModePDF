@@ -1,23 +1,25 @@
-import React from 'react';
-import { View, Text, Modal, StyleSheet, TouchableOpacity, FlatList } from 'react-native';
-import { useTranslation } from 'react-i18next';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Ionicons } from '@expo/vector-icons';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import React from 'react';
+import { useTranslation } from 'react-i18next';
+import { FlatList, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useAppTheme } from '../theme/ThemeContext';
+import { iconSize, radius, spacing } from '../theme/tokens';
 
 const LANGUAGES = [
-    { code: 'en', name: 'English', flag: '🇺🇸' },
-    { code: 'ja', name: '日本語', flag: '🇯🇵' },
-    { code: 'zh-Hans', name: '简体中文', flag: '🇨🇳' },
-    { code: 'zh-Hant', name: '繁體中文', flag: '🇭🇰' },
-    { code: 'es', name: 'Español', flag: '🇪🇸' },
-    { code: 'hi', name: 'हिन्दी', flag: '🇮🇳' },
-    { code: 'ar', name: 'العربية', flag: '🇸🇦' },
-    { code: 'pt', name: 'Português', flag: '🇧🇷' },
-    { code: 'bn', name: 'বাংলা', flag: '🇧🇩' },
-    { code: 'ru', name: 'Русский', flag: '🇷🇺' },
-    { code: 'fr', name: 'Français', flag: '🇫🇷' },
-    { code: 'de', name: 'Deutsch', flag: '🇩🇪' },
-    { code: 'id', name: 'Bahasa Indonesia', flag: '🇮🇩' },
+    { code: 'en', badge: 'EN', name: 'English' },
+    { code: 'ja', badge: 'JA', name: '日本語' },
+    { code: 'zh-Hans', badge: 'ZH', name: '简体中文' },
+    { code: 'zh-Hant', badge: 'TW', name: '繁體中文' },
+    { code: 'es', badge: 'ES', name: 'Español' },
+    { code: 'hi', badge: 'HI', name: 'हिन्दी' },
+    { code: 'ar', badge: 'AR', name: 'العربية' },
+    { code: 'pt', badge: 'PT', name: 'Português' },
+    { code: 'bn', badge: 'BN', name: 'বাংলা' },
+    { code: 'ru', badge: 'RU', name: 'Русский' },
+    { code: 'fr', badge: 'FR', name: 'Français' },
+    { code: 'de', badge: 'DE', name: 'Deutsch' },
+    { code: 'id', badge: 'ID', name: 'Bahasa Indonesia' },
 ];
 
 export const LOCALE_PERSISTENCE_KEY = 'language';
@@ -30,60 +32,135 @@ interface LanguageSelectorProps {
     isFirstLaunch: boolean;
 }
 
-export const LanguageSelector: React.FC<LanguageSelectorProps> = ({ visible, onClose, isFirstLaunch }) => {
+export const LanguageSelector: React.FC<LanguageSelectorProps> = ({
+    visible,
+    onClose,
+    isFirstLaunch,
+}) => {
     const { t, i18n } = useTranslation();
+    const { theme } = useAppTheme();
 
     const changeLanguage = async (langCode: string) => {
         await i18n.changeLanguage(langCode);
         await AsyncStorage.setItem(LOCALE_PERSISTENCE_KEY, langCode);
-
-        // Always mark first launch as completed once a language is chosen
         await AsyncStorage.setItem(HAS_LAUNCHED_KEY, 'true');
         await AsyncStorage.setItem(LEGACY_LAUNCHED_KEY, 'true');
-
         onClose();
     };
 
     return (
         <Modal
-            animationType="slide"
+            animationType="fade"
             transparent={true}
             visible={visible}
-            onRequestClose={onClose}
+            onRequestClose={isFirstLaunch ? undefined : onClose}
         >
-            <View style={styles.centeredView}>
-                <View style={styles.modalView}>
-                    <Text style={styles.modalTitle}>{t('selectLanguage')}</Text>
+            <View style={[styles.backdrop, { backgroundColor: theme.overlay }]}>
+                <View
+                    style={[
+                        styles.modalCard,
+                        {
+                            backgroundColor: theme.surface,
+                            borderColor: theme.border,
+                        },
+                    ]}
+                >
+                    <View style={[styles.header, { borderBottomColor: theme.border }]}>
+                        <Text style={[styles.modalTitle, { color: theme.text }]}>
+                            {t('selectLanguage')}
+                        </Text>
+                        {!isFirstLaunch && (
+                            <Pressable
+                                onPress={onClose}
+                                accessibilityRole="button"
+                                accessibilityLabel={t('close')}
+                                hitSlop={8}
+                                style={({ pressed }) => [
+                                    styles.closeIconBtn,
+                                    {
+                                        backgroundColor: pressed
+                                            ? theme.surfacePressed
+                                            : theme.surfaceElevated,
+                                    },
+                                ]}
+                            >
+                                <Ionicons name="close" size={iconSize.md} color={theme.text} />
+                            </Pressable>
+                        )}
+                    </View>
 
                     <FlatList
                         data={LANGUAGES}
                         keyExtractor={(item) => item.code}
                         style={styles.list}
-                        renderItem={({ item }) => (
-                            <TouchableOpacity
-                                style={[
-                                    styles.languageItem,
-                                    i18n.language === item.code && styles.selectedItem
-                                ]}
-                                onPress={() => changeLanguage(item.code)}
-                            >
-                                <Text style={styles.flag}>{item.flag}</Text>
-                                <Text style={[
-                                    styles.languageName,
-                                    i18n.language === item.code && styles.selectedText
-                                ]}>{item.name}</Text>
-                                {i18n.language === item.code && (
-                                    <Ionicons name="checkmark" size={20} color="#007AFF" />
-                                )}
-                            </TouchableOpacity>
-                        )}
+                        showsVerticalScrollIndicator={false}
+                        renderItem={({ item }) => {
+                            const selected = i18n.language === item.code;
+                            return (
+                                <Pressable
+                                    onPress={() => changeLanguage(item.code)}
+                                    accessibilityRole="button"
+                                    accessibilityState={{ selected }}
+                                    style={({ pressed }) => [
+                                        styles.languageItem,
+                                        {
+                                            borderBottomColor: theme.border,
+                                            backgroundColor: selected
+                                                ? theme.accentSoft
+                                                : pressed
+                                                  ? theme.surfacePressed
+                                                  : 'transparent',
+                                        },
+                                    ]}
+                                >
+                                    <View
+                                        style={[
+                                            styles.codeBadge,
+                                            {
+                                                backgroundColor: selected
+                                                    ? theme.accent
+                                                    : theme.surfaceElevated,
+                                                borderColor: selected
+                                                    ? theme.accent
+                                                    : theme.border,
+                                            },
+                                        ]}
+                                    >
+                                        <Text
+                                            style={[
+                                                styles.codeBadgeText,
+                                                {
+                                                    color: selected
+                                                        ? theme.accentOnColor
+                                                        : theme.textSecondary,
+                                                },
+                                            ]}
+                                        >
+                                            {item.badge}
+                                        </Text>
+                                    </View>
+                                    <Text
+                                        style={[
+                                            styles.languageName,
+                                            {
+                                                color: selected ? theme.accent : theme.text,
+                                                fontWeight: selected ? '700' : '500',
+                                            },
+                                        ]}
+                                    >
+                                        {item.name}
+                                    </Text>
+                                    {selected && (
+                                        <Ionicons
+                                            name="checkmark"
+                                            size={iconSize.md}
+                                            color={theme.accent}
+                                        />
+                                    )}
+                                </Pressable>
+                            );
+                        }}
                     />
-
-                    {!isFirstLaunch && (
-                        <TouchableOpacity style={styles.closeButton} onPress={onClose}>
-                            <Text style={styles.closeButtonText}>Close</Text>
-                        </TouchableOpacity>
-                    )}
                 </View>
             </View>
         </Modal>
@@ -91,33 +168,38 @@ export const LanguageSelector: React.FC<LanguageSelectorProps> = ({ visible, onC
 };
 
 const styles = StyleSheet.create({
-    centeredView: {
+    backdrop: {
         flex: 1,
         justifyContent: 'center',
         alignItems: 'center',
-        backgroundColor: 'rgba(0,0,0,0.5)',
+        padding: spacing.xl,
     },
-    modalView: {
-        width: '90%',
+    modalCard: {
+        width: '100%',
         maxHeight: '80%',
-        backgroundColor: 'white',
-        borderRadius: 20,
-        padding: 20,
+        borderRadius: radius.xl,
+        borderWidth: 1,
+        overflow: 'hidden',
+    },
+    header: {
+        flexDirection: 'row',
         alignItems: 'center',
-        shadowColor: '#000',
-        shadowOffset: {
-            width: 0,
-            height: 2,
-        },
-        shadowOpacity: 0.25,
-        shadowRadius: 4,
-        elevation: 5,
+        justifyContent: 'space-between',
+        paddingHorizontal: spacing.xl,
+        paddingVertical: spacing.lg,
+        borderBottomWidth: 1,
     },
     modalTitle: {
-        fontSize: 20,
-        fontWeight: 'bold',
-        marginBottom: 20,
-        color: '#333',
+        fontSize: 17,
+        fontWeight: '700',
+        letterSpacing: -0.2,
+    },
+    closeIconBtn: {
+        width: 36,
+        height: 36,
+        borderRadius: radius.md,
+        justifyContent: 'center',
+        alignItems: 'center',
     },
     list: {
         width: '100%',
@@ -125,36 +207,27 @@ const styles = StyleSheet.create({
     languageItem: {
         flexDirection: 'row',
         alignItems: 'center',
-        paddingVertical: 15,
-        paddingHorizontal: 10,
+        minHeight: 54,
+        paddingHorizontal: spacing.xl,
+        paddingVertical: spacing.md,
         borderBottomWidth: 1,
-        borderBottomColor: '#f0f0f0',
+        gap: spacing.md,
     },
-    selectedItem: {
-        backgroundColor: '#f8f9fa'
-    },
-    flag: {
-        fontSize: 24,
-        marginRight: 15,
-    },
-    languageName: {
-        fontSize: 18,
-        color: '#333',
-        flex: 1,
-    },
-    selectedText: {
-        color: '#007AFF',
-        fontWeight: 'bold'
-    },
-    closeButton: {
-        marginTop: 20,
-        padding: 10,
-        width: '100%',
+    codeBadge: {
+        width: 36,
+        height: 28,
+        borderRadius: radius.sm,
+        borderWidth: 1,
+        justifyContent: 'center',
         alignItems: 'center',
     },
-    closeButtonText: {
-        color: '#007AFF',
-        fontSize: 16,
-        fontWeight: '600',
+    codeBadgeText: {
+        fontSize: 11,
+        fontWeight: '700',
+        letterSpacing: 0.5,
+    },
+    languageName: {
+        fontSize: 15,
+        flex: 1,
     },
 });

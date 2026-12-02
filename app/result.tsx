@@ -1,43 +1,61 @@
-import { useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
-import * as Sharing from 'expo-sharing';
-import React, { useLayoutEffect } from 'react';
-import { Alert, Dimensions, Platform, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
-import Pdf from 'react-native-pdf';
-// Import from legacy to get StorageAccessFramework and helper methods
 import { Ionicons } from '@expo/vector-icons';
 import * as FileSystem from 'expo-file-system/legacy';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import * as Sharing from 'expo-sharing';
+import React from 'react';
 import { useTranslation } from 'react-i18next';
+import {
+    Alert,
+    Dimensions,
+    Platform,
+    Pressable,
+    StyleSheet,
+    Text,
+    View,
+} from 'react-native';
+import Pdf from 'react-native-pdf';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { AppHeader } from '../components/ui/AppHeader';
+import { useAppTheme } from '../theme/ThemeContext';
+import { iconSize, radius, spacing } from '../theme/tokens';
+
 const { StorageAccessFramework } = FileSystem;
 
 export default function ResultScreen() {
-    const { uri, filename } = useLocalSearchParams<{ uri: string; filename: string }>();
-    const navigation = useNavigation();
+    const { uri, filename, fromHistory } = useLocalSearchParams<{
+        uri: string;
+        filename: string;
+        fromHistory?: string;
+    }>();
     const router = useRouter();
     const { t } = useTranslation();
+    const insets = useSafeAreaInsets();
+    const { theme } = useAppTheme();
 
-    useLayoutEffect(() => {
-        navigation.setOptions({
-            title: t('resultTitle'),
-            headerLeft: () => (
-                <TouchableOpacity onPress={() => router.replace('/(tabs)')} style={{ marginLeft: 10 }}>
-                    <Ionicons name="home-outline" size={24} color="#FFFFFF" />
-                </TouchableOpacity>
-            ),
-            headerStyle: {
-                backgroundColor: '#1E1E1E',
-            },
-            headerTintColor: '#FFFFFF',
-        });
-    }, [navigation, t, router]);
+    const openedFromHistory = fromHistory === 'true';
+
+    const handleBack = () => {
+        if (openedFromHistory) {
+            router.back();
+        } else {
+            router.replace('/');
+        }
+    };
 
     const handleShare = async () => {
         if (!uri) return;
-        if (await Sharing.isAvailableAsync()) {
-            await Sharing.shareAsync(uri, {
-                dialogTitle: `${t('shareTitle')} ${filename}`
-            });
-        } else {
-            Alert.alert(t('error'), t('shareNotAvailable'));
+        try {
+            if (await Sharing.isAvailableAsync()) {
+                await Sharing.shareAsync(uri, {
+                    mimeType: 'application/pdf',
+                    dialogTitle: `${t('shareTitle')} ${filename || ''}`,
+                });
+            } else {
+                Alert.alert(t('error'), t('sharingNotAvailable'));
+            }
+        } catch (error) {
+            console.error('Share error:', error);
+            Alert.alert(t('error'), t('failedToShare'));
         }
     };
 
@@ -49,65 +67,128 @@ export default function ResultScreen() {
                 const permissions = await StorageAccessFramework.requestDirectoryPermissionsAsync();
 
                 if (permissions.granted) {
-                    // Use string 'base64' instead of Enum to avoid potential undefined issues
                     const base64 = await FileSystem.readAsStringAsync(uri, { encoding: 'base64' });
-                    const newUri = await StorageAccessFramework.createFileAsync(permissions.directoryUri, filename || 'converted.pdf', 'application/pdf');
+                    const newUri = await StorageAccessFramework.createFileAsync(
+                        permissions.directoryUri,
+                        filename || 'converted.pdf',
+                        'application/pdf'
+                    );
                     await FileSystem.writeAsStringAsync(newUri, base64, { encoding: 'base64' });
                     Alert.alert(t('savedSuccess'), t('savedMessage'));
                 }
             } else {
-                // iOS fallback
-                handleShare();
+                await handleShare();
             }
         } catch (error) {
             console.error('Save Error:', error);
             const errorMessage = error instanceof Error ? error.message : JSON.stringify(error);
-            Alert.alert(t('error'), `Failed to save file.\n${errorMessage}`);
+            Alert.alert(t('error'), `${t('failedToSave')}\n${errorMessage}`);
         }
     };
 
     if (!uri) {
         return (
-            <View style={styles.container}>
-                <Text>Error: No URI provided.</Text>
+            <View style={[styles.container, { backgroundColor: theme.background }]}>
+                <AppHeader
+                    title={t('resultTitle')}
+                    onBack={() => router.replace('/')}
+                    backIcon="home-outline"
+                    backAccessibilityLabel={t('home')}
+                />
+                <View style={styles.errorContainer}>
+                    <Text style={[styles.errorText, { color: theme.textSecondary }]}>
+                        {t('fileNotFound')}
+                    </Text>
+                </View>
             </View>
         );
     }
 
     return (
-        <View style={styles.container}>
-            <Pdf
-                source={{ uri: uri, cache: true }}
-                onLoadComplete={(numberOfPages, filePath) => {
-                    console.log(`Number of pages: ${numberOfPages}`);
-                }}
-                onPageChanged={(page, numberOfPages) => {
-                    console.log(`Current page: ${page}`);
-                }}
-                onError={(error) => {
-                    console.log(error);
-                    Alert.alert(t('error'), error.toString());
-                }}
-                onPressLink={(uri) => {
-                    console.log(`Link pressed: ${uri}`);
-                }}
-                style={styles.pdf}
+        <View style={[styles.container, { backgroundColor: theme.background }]}>
+            <AppHeader
+                title={t('resultTitle')}
+                subtitle={filename}
+                onBack={handleBack}
+                backIcon={openedFromHistory ? 'arrow-back' : 'home-outline'}
+                backAccessibilityLabel={openedFromHistory ? t('back') : t('home')}
             />
 
-            <View style={styles.footer}>
-                <TouchableOpacity style={[styles.button, styles.saveButton]} onPress={handleSaveToDevice}>
-                    <Ionicons name="save-outline" size={24} color="white" style={{ marginRight: 10 }} />
-                    <Text style={styles.buttonText}>{t('saveToDevice')}</Text>
-                </TouchableOpacity>
+            <View style={[styles.pdfWrapper, { backgroundColor: theme.surfaceElevated }]}>
+                <Pdf
+                    source={{ uri, cache: true }}
+                    onError={(error) => {
+                        console.log(error);
+                        Alert.alert(t('error'), String(error));
+                    }}
+                    style={[styles.pdf, { backgroundColor: theme.surfaceElevated }]}
+                />
+            </View>
 
-                <TouchableOpacity style={styles.button} onPress={handleShare}>
-                    <Ionicons name="share-outline" size={24} color="white" style={{ marginRight: 10 }} />
-                    <Text style={styles.buttonText}>{t('shareFile')}</Text>
-                </TouchableOpacity>
+            <View
+                style={[
+                    styles.footer,
+                    {
+                        backgroundColor: theme.surface,
+                        borderTopColor: theme.border,
+                        paddingBottom: Math.max(insets.bottom, spacing.lg),
+                    },
+                ]}
+            >
+                <View style={styles.actionRow}>
+                    <Pressable
+                        onPress={handleSaveToDevice}
+                        accessibilityRole="button"
+                        style={({ pressed }) => [
+                            styles.primaryButton,
+                            {
+                                backgroundColor: theme.accent,
+                                opacity: pressed ? 0.85 : 1,
+                            },
+                        ]}
+                    >
+                        <Ionicons
+                            name="save-outline"
+                            size={iconSize.md}
+                            color={theme.accentOnColor}
+                        />
+                        <Text style={[styles.primaryButtonText, { color: theme.accentOnColor }]}>
+                            {t('saveToDevice')}
+                        </Text>
+                    </Pressable>
 
-                <TouchableOpacity style={[styles.button, styles.secondaryButton]} onPress={() => router.replace('/(tabs)')}>
-                    <Text style={styles.secondaryButtonText}>{t('backToHome')}</Text>
-                </TouchableOpacity>
+                    <Pressable
+                        onPress={handleShare}
+                        accessibilityRole="button"
+                        style={({ pressed }) => [
+                            styles.secondaryButton,
+                            {
+                                backgroundColor: pressed
+                                    ? theme.surfacePressed
+                                    : theme.surfaceElevated,
+                                borderColor: theme.border,
+                            },
+                        ]}
+                    >
+                        <Ionicons name="share-outline" size={iconSize.md} color={theme.text} />
+                        <Text style={[styles.secondaryButtonText, { color: theme.text }]}>
+                            {t('shareFile')}
+                        </Text>
+                    </Pressable>
+                </View>
+
+                <Pressable
+                    onPress={handleBack}
+                    accessibilityRole="button"
+                    style={({ pressed }) => [
+                        styles.ghostButton,
+                        { opacity: pressed ? 0.65 : 1 },
+                    ]}
+                >
+                    <Text style={[styles.ghostButtonText, { color: theme.textSecondary }]}>
+                        {openedFromHistory ? t('back') : t('backToHome')}
+                    </Text>
+                </Pressable>
             </View>
         </View>
     );
@@ -116,48 +197,70 @@ export default function ResultScreen() {
 const styles = StyleSheet.create({
     container: {
         flex: 1,
-        justifyContent: 'flex-start',
+    },
+    errorContainer: {
+        flex: 1,
+        justifyContent: 'center',
         alignItems: 'center',
-        backgroundColor: '#121212',
+        padding: spacing.xl,
+    },
+    errorText: {
+        fontSize: 15,
+    },
+    pdfWrapper: {
+        flex: 1,
     },
     pdf: {
         flex: 1,
         width: Dimensions.get('window').width,
-        height: Dimensions.get('window').height,
     },
     footer: {
         width: '100%',
-        padding: 20,
-        backgroundColor: '#1E1E1E',
+        paddingHorizontal: spacing.lg,
+        paddingTop: spacing.md,
         borderTopWidth: 1,
-        borderTopColor: '#2C2C2C',
-        flexDirection: 'column',
-        gap: 10,
+        gap: spacing.sm,
     },
-    button: {
-        backgroundColor: '#007AFF',
-        padding: 15,
-        borderRadius: 10,
+    actionRow: {
+        flexDirection: 'row',
+        gap: spacing.sm,
+    },
+    primaryButton: {
+        flex: 1,
+        minHeight: 50,
+        borderRadius: radius.md,
         alignItems: 'center',
         justifyContent: 'center',
         flexDirection: 'row',
+        gap: spacing.sm,
+        paddingHorizontal: spacing.md,
     },
-    buttonText: {
-        color: 'white',
-        fontSize: 16,
-        fontWeight: '600',
-    },
-    saveButton: {
-        backgroundColor: '#28a745', // Green for save
+    primaryButtonText: {
+        fontSize: 14,
+        fontWeight: '700',
     },
     secondaryButton: {
-        backgroundColor: '#2C2C2C',
+        flex: 1,
+        minHeight: 50,
+        borderRadius: radius.md,
         borderWidth: 1,
-        borderColor: '#3C3C3C',
+        alignItems: 'center',
+        justifyContent: 'center',
+        flexDirection: 'row',
+        gap: spacing.sm,
+        paddingHorizontal: spacing.md,
     },
     secondaryButtonText: {
-        color: '#E0E0E0',
-        fontSize: 16,
+        fontSize: 14,
+        fontWeight: '700',
+    },
+    ghostButton: {
+        minHeight: 40,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    ghostButtonText: {
+        fontSize: 14,
         fontWeight: '600',
     },
 });
