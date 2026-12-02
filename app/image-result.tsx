@@ -17,7 +17,9 @@ import {
     TouchableOpacity,
     View,
 } from 'react-native';
+import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import ZoomableImage from '../components/ZoomableImage';
 import type { GeneratedImageItem, ImageExportFormat } from '../utils/pdfUtils';
 
 const { StorageAccessFramework } = FileSystem;
@@ -299,7 +301,7 @@ export default function ImageResultScreen() {
                 animationType="fade"
                 onRequestClose={() => setPreviewIndex(null)}
             >
-                <View style={styles.modalBackdrop}>
+                <GestureHandlerRootView style={styles.modalBackdrop}>
                     <View style={[styles.modalHeader, { paddingTop: Math.max(insets.top, 16) }]}>
                         <View style={{ flex: 1 }}>
                             <Text style={styles.modalTitle} numberOfLines={1}>
@@ -322,11 +324,7 @@ export default function ImageResultScreen() {
 
                     <View style={styles.modalImageContainer}>
                         {activePreviewItem && (
-                            <Image
-                                source={{ uri: activePreviewItem.uri }}
-                                style={styles.modalImage}
-                                resizeMode="contain"
-                            />
+                            <ZoomableImage uri={activePreviewItem.uri} />
                         )}
                     </View>
 
@@ -384,7 +382,7 @@ export default function ImageResultScreen() {
                             <Ionicons name="chevron-forward" size={22} color="#FFFFFF" />
                         </TouchableOpacity>
                     </View>
-                </View>
+                </GestureHandlerRootView>
             </Modal>
         </View>
     );
@@ -622,7 +620,7 @@ const styles = StyleSheet.create({
         flex: 1,
         justifyContent: 'center',
         alignItems: 'center',
-        padding: 12,
+        overflow: 'hidden',
     },
     modalImage: {
         width: '100%',
