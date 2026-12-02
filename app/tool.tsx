@@ -655,7 +655,7 @@ export default function ToolScreen() {
                                             style={styles.changeFileSmallBtn}
                                             onPress={pickDocument}
                                         >
-                                            <Text style={styles.changeFileSmallText}>変更</Text>
+                                            <Text style={styles.changeFileSmallText}>{t('changeFile')}</Text>
                                         </TouchableOpacity>
                                     </View>
 
@@ -945,7 +945,7 @@ export default function ToolScreen() {
                                             style={styles.changeFileSmallBtn}
                                             onPress={pickDocument}
                                         >
-                                            <Text style={styles.changeFileSmallText}>変更</Text>
+                                            <Text style={styles.changeFileSmallText}>{t('changeFile')}</Text>
                                         </TouchableOpacity>
                                     </View>
 
@@ -984,10 +984,10 @@ export default function ToolScreen() {
                                                             ]}
                                                         >
                                                             {mode === 'smart'
-                                                                ? 'スマート'
+                                                                ? t('modeSmartShort')
                                                                 : mode === 'standard'
-                                                                    ? '標準'
-                                                                    : 'ラスタライズ'}
+                                                                    ? t('modeStandardShort')
+                                                                    : t('modeRasterShort')}
                                                         </Text>
                                                     </TouchableOpacity>
                                                 ))}
