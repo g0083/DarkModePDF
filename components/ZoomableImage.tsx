@@ -9,6 +9,8 @@ import Animated, {
 
 interface ZoomableImageProps {
     uri: string;
+    imageWidth?: number;
+    imageHeight?: number;
     minScale?: number;
     maxScale?: number;
 }
@@ -20,16 +22,21 @@ const clampValue = (value: number, min: number, max: number) => {
 
 export default function ZoomableImage({
     uri,
+    imageWidth = 0,
+    imageHeight = 0,
     minScale = 1,
     maxScale = 6,
 }: ZoomableImageProps) {
     const viewWidth = useSharedValue(0);
     const viewHeight = useSharedValue(0);
+    const naturalWidth = useSharedValue(imageWidth);
+    const naturalHeight = useSharedValue(imageHeight);
 
     const scale = useSharedValue(1);
     const translateX = useSharedValue(0);
     const translateY = useSharedValue(0);
 
+    const isPinching = useSharedValue(false);
     const pinchStartScale = useSharedValue(1);
     const pinchStartX = useSharedValue(0);
     const pinchStartY = useSharedValue(0);
@@ -38,12 +45,20 @@ export default function ZoomableImage({
 
     const panStartX = useSharedValue(0);
     const panStartY = useSharedValue(0);
+    const panBlockedByPinch = useSharedValue(false);
+
+    useEffect(() => {
+        naturalWidth.value = imageWidth;
+        naturalHeight.value = imageHeight;
+    }, [imageWidth, imageHeight, naturalWidth, naturalHeight]);
 
     useEffect(() => {
         scale.value = 1;
         translateX.value = 0;
         translateY.value = 0;
-    }, [uri, scale, translateX, translateY]);
+        isPinching.value = false;
+        panBlockedByPinch.value = false;
+    }, [uri, scale, translateX, translateY, isPinching, panBlockedByPinch]);
 
     const handleLayout = (event: LayoutChangeEvent) => {
         const { width, height } = event.nativeEvent.layout;
@@ -51,8 +66,40 @@ export default function ZoomableImage({
         viewHeight.value = height;
     };
 
+    const getMaxOffset = (currentScale: number) => {
+        'worklet';
+        const vw = viewWidth.value;
+        const vh = viewHeight.value;
+        if (vw <= 0 || vh <= 0 || currentScale <= 1) {
+            return { maxX: 0, maxY: 0 };
+        }
+
+        const nw = naturalWidth.value;
+        const nh = naturalHeight.value;
+        let fittedW = vw;
+        let fittedH = vh;
+
+        if (nw > 0 && nh > 0) {
+            const imgAspect = nw / nh;
+            const viewAspect = vw / vh;
+            if (imgAspect > viewAspect) {
+                fittedW = vw;
+                fittedH = vw / imgAspect;
+            } else {
+                fittedH = vh;
+                fittedW = vh * imgAspect;
+            }
+        }
+
+        const maxX = Math.max(0, (fittedW * currentScale - vw) / 2);
+        const maxY = Math.max(0, (fittedH * currentScale - vh) / 2);
+        return { maxX, maxY };
+    };
+
     const pinchGesture = Gesture.Pinch()
         .onStart((e) => {
+            isPinching.value = true;
+            panBlockedByPinch.value = true;
             pinchStartScale.value = scale.value;
             pinchStartX.value = translateX.value;
             pinchStartY.value = translateY.value;
@@ -60,6 +107,10 @@ export default function ZoomableImage({
             pinchFocalY.value = e.focalY - viewHeight.value / 2;
         })
         .onUpdate((e) => {
+            // Ignore trailing 1-finger frames while lifting fingers to avoid focal-point jumps
+            if (e.numberOfPointers < 2) {
+                return;
+            }
             const nextScale = clampValue(
                 pinchStartScale.value * e.scale,
                 minScale * 0.85,
@@ -75,9 +126,7 @@ export default function ZoomableImage({
             const rawY =
                 currentFocalY - (pinchFocalY.value - pinchStartY.value) * scaleRatio;
 
-            const boundScale = Math.max(nextScale, 1);
-            const maxX = (viewWidth.value * (boundScale - 1)) / 2;
-            const maxY = (viewHeight.value * (boundScale - 1)) / 2;
+            const { maxX, maxY } = getMaxOffset(Math.max(nextScale, 1));
 
             scale.value = nextScale;
             translateX.value = clampValue(rawX, -maxX, maxX);
@@ -88,42 +137,41 @@ export default function ZoomableImage({
                 scale.value = withTiming(minScale, { duration: 180 });
                 translateX.value = withTiming(0, { duration: 180 });
                 translateY.value = withTiming(0, { duration: 180 });
-            } else {
-                const maxX = (viewWidth.value * (scale.value - 1)) / 2;
-                const maxY = (viewHeight.value * (scale.value - 1)) / 2;
-                translateX.value = withTiming(
-                    clampValue(translateX.value, -maxX, maxX),
-                    { duration: 150 }
-                );
-                translateY.value = withTiming(
-                    clampValue(translateY.value, -maxY, maxY),
-                    { duration: 150 }
-                );
             }
+        })
+        .onFinalize(() => {
+            isPinching.value = false;
         });
 
     const panGesture = Gesture.Pan()
         .maxPointers(1)
         .minDistance(4)
         .onStart(() => {
+            panBlockedByPinch.value = isPinching.value;
             panStartX.value = translateX.value;
             panStartY.value = translateY.value;
         })
         .onUpdate((e) => {
-            if (scale.value <= 1.01) {
+            if (isPinching.value || e.numberOfPointers !== 1) {
+                panBlockedByPinch.value = true;
                 return;
             }
-            const maxX = (viewWidth.value * (scale.value - 1)) / 2;
-            const maxY = (viewHeight.value * (scale.value - 1)) / 2;
+            if (panBlockedByPinch.value || scale.value <= 1.01) {
+                return;
+            }
+            const { maxX, maxY } = getMaxOffset(scale.value);
             translateX.value = clampValue(panStartX.value + e.translationX, -maxX, maxX);
             translateY.value = clampValue(panStartY.value + e.translationY, -maxY, maxY);
+        })
+        .onFinalize(() => {
+            panBlockedByPinch.value = false;
         });
 
     const doubleTapGesture = Gesture.Tap()
         .numberOfTaps(2)
         .maxDelay(250)
         .onEnd((e, success) => {
-            if (!success) {
+            if (!success || isPinching.value) {
                 return;
             }
             if (scale.value > 1.05) {
@@ -134,8 +182,7 @@ export default function ZoomableImage({
                 const targetScale = 2.5;
                 const fx = e.x - viewWidth.value / 2;
                 const fy = e.y - viewHeight.value / 2;
-                const maxX = (viewWidth.value * (targetScale - 1)) / 2;
-                const maxY = (viewHeight.value * (targetScale - 1)) / 2;
+                const { maxX, maxY } = getMaxOffset(targetScale);
                 const nextX = clampValue(fx - fx * targetScale, -maxX, maxX);
                 const nextY = clampValue(fy - fy * targetScale, -maxY, maxY);
 

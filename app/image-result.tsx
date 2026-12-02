@@ -324,7 +324,11 @@ export default function ImageResultScreen() {
 
                     <View style={styles.modalImageContainer}>
                         {activePreviewItem && (
-                            <ZoomableImage uri={activePreviewItem.uri} />
+                            <ZoomableImage
+                                uri={activePreviewItem.uri}
+                                imageWidth={activePreviewItem.width}
+                                imageHeight={activePreviewItem.height}
+                            />
                         )}
                     </View>
 
