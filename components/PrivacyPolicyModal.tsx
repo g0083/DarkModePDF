@@ -1,13 +1,20 @@
-import { ThemedText } from '@/components/themed-text';
-import { Colors } from '@/constants/theme';
-import { useColorScheme } from '@/hooks/use-color-scheme';
 import { Ionicons } from '@expo/vector-icons';
 import { Asset } from 'expo-asset';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
-import { ActivityIndicator, Dimensions, Modal, StyleSheet, TouchableOpacity, View } from 'react-native';
+import {
+    ActivityIndicator,
+    Dimensions,
+    Modal,
+    Pressable,
+    StyleSheet,
+    Text,
+    View,
+} from 'react-native';
 import Pdf from 'react-native-pdf';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { useAppTheme } from '../theme/ThemeContext';
+import { iconSize, radius, spacing } from '../theme/tokens';
 
 interface PrivacyPolicyModalProps {
     visible: boolean;
@@ -23,8 +30,7 @@ export const PrivacyPolicyModal: React.FC<PrivacyPolicyModalProps> = ({
     isInitial = false,
 }) => {
     const { t, i18n } = useTranslation();
-    const colorScheme = useColorScheme();
-    const theme = Colors[colorScheme ?? 'light'];
+    const { theme } = useAppTheme();
 
     const [pdfUri, setPdfUri] = React.useState<string | null>(null);
     const [isLoading, setIsLoading] = React.useState(true);
@@ -62,25 +68,50 @@ export const PrivacyPolicyModal: React.FC<PrivacyPolicyModalProps> = ({
             }}
         >
             <SafeAreaView style={[styles.container, { backgroundColor: theme.background }]}>
-                <View style={styles.header}>
-                    <ThemedText type="title" style={styles.title}>
+                <View
+                    style={[
+                        styles.header,
+                        {
+                            backgroundColor: theme.background,
+                            borderBottomColor: theme.border,
+                        },
+                    ]}
+                >
+                    <View style={styles.headerSpacer} />
+                    <Text style={[styles.title, { color: theme.text }]} numberOfLines={1}>
                         {t('privacyPolicy')}
-                    </ThemedText>
-                    {!isInitial && onClose && (
-                        <TouchableOpacity onPress={onClose} style={styles.closeButton}>
-                            <Ionicons name="close" size={28} color={theme.text} />
-                        </TouchableOpacity>
-                    )}
+                    </Text>
+                    <View style={styles.headerSpacer}>
+                        {!isInitial && onClose ? (
+                            <Pressable
+                                onPress={onClose}
+                                accessibilityRole="button"
+                                accessibilityLabel={t('close')}
+                                hitSlop={8}
+                                style={({ pressed }) => [
+                                    styles.closeButton,
+                                    {
+                                        backgroundColor: pressed
+                                            ? theme.surfacePressed
+                                            : theme.surface,
+                                        borderColor: theme.border,
+                                    },
+                                ]}
+                            >
+                                <Ionicons name="close" size={iconSize.md} color={theme.text} />
+                            </Pressable>
+                        ) : null}
+                    </View>
                 </View>
 
                 <View style={styles.pdfContainer}>
                     {isLoading ? (
-                        <ActivityIndicator size="large" color={theme.tint} />
+                        <ActivityIndicator size="large" color={theme.accent} style={styles.loader} />
                     ) : (
                         pdfUri && (
                             <Pdf
                                 source={{ uri: pdfUri, cache: true }}
-                                style={styles.pdf}
+                                style={[styles.pdf, { backgroundColor: theme.background }]}
                                 onError={(error) => {
                                     console.log('PDF Error:', error);
                                 }}
@@ -90,15 +121,30 @@ export const PrivacyPolicyModal: React.FC<PrivacyPolicyModalProps> = ({
                 </View>
 
                 {isInitial && onAgree && (
-                    <View style={[styles.footer, { borderTopColor: theme.icon }]}>
-                        <TouchableOpacity
-                            style={styles.agreeButton}
+                    <View
+                        style={[
+                            styles.footer,
+                            {
+                                backgroundColor: theme.surface,
+                                borderTopColor: theme.border,
+                            },
+                        ]}
+                    >
+                        <Pressable
+                            style={({ pressed }) => [
+                                styles.agreeButton,
+                                {
+                                    backgroundColor: theme.accent,
+                                    opacity: pressed ? 0.85 : 1,
+                                },
+                            ]}
                             onPress={onAgree}
+                            accessibilityRole="button"
                         >
-                            <ThemedText style={styles.agreeButtonText}>
+                            <Text style={[styles.agreeButtonText, { color: theme.accentOnColor }]}>
                                 {t('agreeAndContinue')}
-                            </ThemedText>
-                        </TouchableOpacity>
+                            </Text>
+                        </Pressable>
                     </View>
                 )}
             </SafeAreaView>
@@ -112,46 +158,56 @@ const styles = StyleSheet.create({
     },
     header: {
         flexDirection: 'row',
-        justifyContent: 'center',
         alignItems: 'center',
-        padding: 16,
+        justifyContent: 'space-between',
+        paddingHorizontal: spacing.lg,
+        paddingVertical: spacing.md,
         borderBottomWidth: 1,
-        borderBottomColor: '#ccc',
+    },
+    headerSpacer: {
+        width: 44,
+        alignItems: 'flex-end',
     },
     title: {
-        fontSize: 20,
-        fontWeight: 'bold',
+        flex: 1,
+        fontSize: 16,
+        fontWeight: '700',
+        textAlign: 'center',
+        letterSpacing: -0.2,
     },
     closeButton: {
-        position: 'absolute',
-        right: 16,
+        width: 40,
+        height: 40,
+        borderRadius: radius.md,
+        borderWidth: 1,
+        justifyContent: 'center',
+        alignItems: 'center',
     },
     pdfContainer: {
         flex: 1,
-        justifyContent: 'flex-start',
+        justifyContent: 'center',
         alignItems: 'center',
+    },
+    loader: {
+        marginTop: spacing.xxl,
     },
     pdf: {
         flex: 1,
         width: Dimensions.get('window').width,
-        height: Dimensions.get('window').height,
     },
     footer: {
-        padding: 16,
+        padding: spacing.lg,
         borderTopWidth: 1,
-        alignItems: 'center',
     },
     agreeButton: {
-        backgroundColor: '#007AFF',
-        paddingVertical: 12,
-        paddingHorizontal: 32,
-        borderRadius: 8,
-        width: '100%',
+        minHeight: 50,
+        borderRadius: radius.md,
+        justifyContent: 'center',
         alignItems: 'center',
+        paddingHorizontal: spacing.xl,
     },
     agreeButtonText: {
-        color: '#fff',
-        fontSize: 18,
-        fontWeight: 'bold',
+        fontSize: 15,
+        fontWeight: '700',
     },
 });

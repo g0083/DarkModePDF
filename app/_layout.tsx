@@ -1,29 +1,60 @@
 import { DarkTheme, DefaultTheme, ThemeProvider } from '@react-navigation/native';
 import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
+import React, { useMemo } from 'react';
 import 'react-native-reanimated';
-import '../i18n/i18n'; // Initialize i18n
+import { SafeAreaProvider } from 'react-native-safe-area-context';
+import '../i18n/i18n';
+import { AppThemeProvider, useAppTheme } from '../theme/ThemeContext';
 
-import { useColorScheme } from '@/hooks/use-color-scheme';
+function RootNavigator() {
+    const { isDark, theme } = useAppTheme();
 
-export const unstable_settings = {
-  anchor: '(tabs)',
-};
+    const navigationTheme = useMemo(() => {
+        const base = isDark ? DarkTheme : DefaultTheme;
+        return {
+            ...base,
+            colors: {
+                ...base.colors,
+                primary: theme.accent,
+                background: theme.background,
+                card: theme.surface,
+                text: theme.text,
+                border: theme.border,
+                notification: theme.accent,
+            },
+        };
+    }, [isDark, theme]);
+
+    return (
+        <ThemeProvider value={navigationTheme}>
+            <Stack
+                screenOptions={{
+                    headerShown: false,
+                    contentStyle: { backgroundColor: theme.background },
+                    animation: 'slide_from_right',
+                }}
+            >
+                <Stack.Screen name="index" />
+                <Stack.Screen name="tool" />
+                <Stack.Screen name="history" />
+                <Stack.Screen name="settings" />
+                <Stack.Screen name="result" />
+                <Stack.Screen name="batch-result" />
+                <Stack.Screen name="image-result" />
+                <Stack.Screen name="licenses/index" />
+            </Stack>
+            <StatusBar style={isDark ? 'light' : 'dark'} />
+        </ThemeProvider>
+    );
+}
 
 export default function RootLayout() {
-  const colorScheme = useColorScheme();
-
-  return (
-    <ThemeProvider value={colorScheme === 'dark' ? DarkTheme : DefaultTheme}>
-      <Stack>
-        <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
-        <Stack.Screen name="tool" options={{ headerShown: false }} />
-        <Stack.Screen name="result" options={{ headerShown: true, title: 'Result' }} />
-        <Stack.Screen name="batch-result" options={{ headerShown: true, title: 'Batch Result' }} />
-        <Stack.Screen name="image-result" options={{ headerShown: false }} />
-        <Stack.Screen name="modal" options={{ presentation: 'modal', title: 'Modal' }} />
-      </Stack>
-      <StatusBar style="auto" />
-    </ThemeProvider>
-  );
+    return (
+        <SafeAreaProvider>
+            <AppThemeProvider>
+                <RootNavigator />
+            </AppThemeProvider>
+        </SafeAreaProvider>
+    );
 }

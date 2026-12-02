@@ -13,17 +13,26 @@ import {
     KeyboardAvoidingView,
     Modal,
     Platform,
+    Pressable,
     ScrollView,
     StyleSheet,
     Text,
     TextInput,
-    TouchableOpacity,
     View,
 } from 'react-native';
 import Pdf from 'react-native-pdf';
 import PdfThumbnail from 'react-native-pdf-thumbnail';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { AppHeader } from '../components/ui/AppHeader';
+import { useAppTheme } from '../theme/ThemeContext';
+import {
+    iconSize,
+    radius,
+    spacing,
+    TOOL_DEFINITIONS,
+    type ToolType,
+} from '../theme/tokens';
 import {
     convertPdfToImages,
     ImageExportDpi,
@@ -38,86 +47,21 @@ import {
 } from '../utils/pdfUtils';
 import { SettingsStorage } from '../utils/settingsStorage';
 
-export type ToolType = 'darkmode' | 'pdf2image' | 'unlock' | 'protect' | 'merge' | 'split' | 'rotate';
-
-interface ToolConfig {
-    id: ToolType;
-    icon: keyof typeof Ionicons.glyphMap;
-    titleKey: string;
-    descKey: string;
-    color: string;
-    actionTextKey: string;
-}
-
-const TOOL_CONFIGS: Record<ToolType, ToolConfig> = {
-    darkmode: {
-        id: 'darkmode',
-        icon: 'moon',
-        titleKey: 'toolDarkMode',
-        descKey: 'toolDarkModeDesc',
-        color: '#6C5CE7',
-        actionTextKey: 'convertButton',
-    },
-    pdf2image: {
-        id: 'pdf2image',
-        icon: 'images',
-        titleKey: 'toolPdfToImage',
-        descKey: 'toolPdfToImageDesc',
-        color: '#00B894',
-        actionTextKey: 'convertToImages',
-    },
-    unlock: {
-        id: 'unlock',
-        icon: 'lock-open',
-        titleKey: 'toolUnlock',
-        descKey: 'toolUnlockDesc',
-        color: '#00CEC9',
-        actionTextKey: 'toolUnlock',
-    },
-    protect: {
-        id: 'protect',
-        icon: 'lock-closed',
-        titleKey: 'toolProtect',
-        descKey: 'toolProtectDesc',
-        color: '#E17055',
-        actionTextKey: 'toolProtect',
-    },
-    merge: {
-        id: 'merge',
-        icon: 'documents',
-        titleKey: 'toolMerge',
-        descKey: 'toolMergeDesc',
-        color: '#0984E3',
-        actionTextKey: 'toolMerge',
-    },
-    split: {
-        id: 'split',
-        icon: 'cut',
-        titleKey: 'toolSplit',
-        descKey: 'toolSplitDesc',
-        color: '#FD79A8',
-        actionTextKey: 'toolSplit',
-    },
-    rotate: {
-        id: 'rotate',
-        icon: 'refresh',
-        titleKey: 'toolRotate',
-        descKey: 'toolRotateDesc',
-        color: '#FDCB6E',
-        actionTextKey: 'toolRotate',
-    },
-};
-
 const SCREEN_WIDTH = Dimensions.get('window').width;
 
 export default function ToolScreen() {
     const { t } = useTranslation();
     const router = useRouter();
     const insets = useSafeAreaInsets();
-    const params = useLocalSearchParams<{ id?: string; sharedFileUri?: string; sharedFileName?: string }>();
+    const { theme } = useAppTheme();
+    const params = useLocalSearchParams<{
+        id?: string;
+        sharedFileUri?: string;
+        sharedFileName?: string;
+    }>();
 
     const toolId = (params.id as ToolType) || 'darkmode';
-    const tool = TOOL_CONFIGS[toolId] || TOOL_CONFIGS.darkmode;
+    const tool = TOOL_DEFINITIONS[toolId] || TOOL_DEFINITIONS.darkmode;
 
     // Files state
     const [selectedFiles, setSelectedFiles] = useState<DocumentPicker.DocumentPickerAsset[]>([]);
@@ -147,7 +91,6 @@ export default function ToolScreen() {
     const [highResPreviewUri, setHighResPreviewUri] = useState<string | null>(null);
     const [isLoadingHighRes, setIsLoadingHighRes] = useState<boolean>(false);
 
-    // Initial load
     useEffect(() => {
         SettingsStorage.getDefaultMode().then(setConversionMode);
 
@@ -162,6 +105,7 @@ export default function ToolScreen() {
             };
             handleFilesSelected([file]);
         }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [params.sharedFileUri, params.sharedFileName]);
 
     const updateOutputFilename = async (baseName: string) => {
@@ -204,7 +148,6 @@ export default function ToolScreen() {
             setSelectedFiles(files);
             updateOutputFilename(files[0].name);
 
-            // If split, rotate, or pdf2image, load page count and thumbnails
             if (toolId === 'split' || toolId === 'rotate' || toolId === 'pdf2image') {
                 loadPdfInfo(files[0].uri);
             }
@@ -220,7 +163,6 @@ export default function ToolScreen() {
             const count = doc.getPageCount();
             setTotalPages(count);
 
-            // Default selection: first page for split, all pages for pdf2image
             if (toolId === 'split') {
                 const initial = new Set<number>();
                 if (count > 0) initial.add(1);
@@ -233,7 +175,6 @@ export default function ToolScreen() {
 
             setIsLoadingPages(false);
 
-            // Generate thumbnails progressively for up to 50 pages
             try {
                 const thumbs: string[] = [];
                 const limit = Math.min(count, 50);
@@ -269,7 +210,7 @@ export default function ToolScreen() {
     };
 
     const adjustQuality = (delta: number) => {
-        setImageQuality(prev => Math.min(100, Math.max(10, prev + delta)));
+        setImageQuality((prev) => Math.min(100, Math.max(10, prev + delta)));
     };
 
     const pickDocument = async () => {
@@ -334,7 +275,6 @@ export default function ToolScreen() {
         setSelectedPages(new Set());
     };
 
-    // Execution
     const handleExecute = async () => {
         if (selectedFiles.length === 0) {
             Alert.alert(t('error'), t('noFileSelected'));
@@ -361,8 +301,12 @@ export default function ToolScreen() {
                     }
                     result = await (conversionMode === 'smart'
                         ? invertPdfSmart(firstFile.uri, targetOutputName, progressCb)
-                        : invertPdfColors(firstFile.uri, targetOutputName, conversionMode === 'raster', progressCb)
-                    );
+                        : invertPdfColors(
+                              firstFile.uri,
+                              targetOutputName,
+                              conversionMode === 'raster',
+                              progressCb
+                          ));
                     break;
 
                 case 'pdf2image': {
@@ -384,6 +328,22 @@ export default function ToolScreen() {
 
                     if (imgResult.success && imgResult.images && imgResult.images.length > 0) {
                         setStatus(t('conversionComplete'));
+
+                        SettingsStorage.addToHistory({
+                            filename:
+                                imgResult.images.length === 1
+                                    ? imgResult.images[0].filename
+                                    : `${outputFilename || firstFile.name} (${imgResult.images.length})`,
+                            date: Date.now(),
+                            mode: conversionMode,
+                            path: imgResult.images[0].uri,
+                            tool: 'pdf2image',
+                            fileType: 'image',
+                            images: imgResult.images,
+                            format: imageFormat,
+                            quality: imageQuality,
+                        }).catch(console.error);
+
                         setTimeout(() => {
                             setIsProcessing(false);
                             router.push({
@@ -428,12 +388,15 @@ export default function ToolScreen() {
                         setIsProcessing(false);
                         return;
                     }
-                    result = await mergePdfs(selectedFiles.map(f => f.uri), targetOutputName);
+                    result = await mergePdfs(
+                        selectedFiles.map((f) => f.uri),
+                        targetOutputName
+                    );
                     break;
 
-                case 'split':
+                case 'split': {
                     if (selectedPages.size === 0) {
-                        Alert.alert(t('error'), '抽出するページを1つ以上選択してください');
+                        Alert.alert(t('error'), t('selectPagesToConvert'));
                         setIsProcessing(false);
                         return;
                     }
@@ -441,6 +404,7 @@ export default function ToolScreen() {
                     const rangeStr = sortedPages.join(',');
                     result = await splitPdf(firstFile.uri, rangeStr, targetOutputName);
                     break;
+                }
 
                 case 'rotate':
                     result = await rotatePdf(firstFile.uri, rotationAngle, targetOutputName);
@@ -458,6 +422,8 @@ export default function ToolScreen() {
                     date: Date.now(),
                     mode: conversionMode,
                     path: result.uri,
+                    tool: toolId,
+                    fileType: 'pdf',
                 }).catch(console.error);
 
                 setTimeout(() => {
@@ -493,15 +459,23 @@ export default function ToolScreen() {
 
         for (let i = 0; i < total; i++) {
             const file = selectedFiles[i];
+            setStatus(t('processingBatch', { current: i + 1, total }));
             try {
                 const outName = file.name.replace(/\.pdf$/i, '') + suffix + '.pdf';
                 const res = await (conversionMode === 'smart'
                     ? invertPdfSmart(file.uri, outName)
-                    : invertPdfColors(file.uri, outName, conversionMode === 'raster')
-                );
+                    : invertPdfColors(file.uri, outName, conversionMode === 'raster'));
                 if (res.success && res.uri) {
                     successCount++;
                     results.push({ filename: outName, uri: res.uri, success: true });
+                    SettingsStorage.addToHistory({
+                        filename: outName,
+                        date: Date.now(),
+                        mode: conversionMode,
+                        path: res.uri,
+                        tool: 'darkmode',
+                        fileType: 'pdf',
+                    }).catch(console.error);
                 } else {
                     failedCount++;
                     results.push({ filename: outName, success: false, error: res.error });
@@ -528,159 +502,340 @@ export default function ToolScreen() {
     const firstFile = selectedFiles[0];
 
     return (
-        <View style={styles.container}>
+        <View style={[styles.container, { backgroundColor: theme.background }]}>
+            <AppHeader
+                title={t(tool.titleKey)}
+                onBack={() => router.back()}
+                backAccessibilityLabel={t('back')}
+                rightSlot={
+                    <View
+                        style={[
+                            styles.headerToolPill,
+                            {
+                                backgroundColor: theme.accentSoft,
+                                borderColor: theme.accentBorder,
+                            },
+                        ]}
+                    >
+                        <Ionicons name={tool.icon} size={18} color={theme.accent} />
+                    </View>
+                }
+            />
+
             <KeyboardAvoidingView
-                style={{ flex: 1 }}
+                style={styles.flex}
                 behavior={Platform.OS === 'ios' ? 'padding' : undefined}
             >
-                {/* Screen Header */}
-                <View style={[styles.header, { paddingTop: Math.max(insets.top, 16) }]}>
-                    <TouchableOpacity
-                        style={styles.backButton}
-                        onPress={() => router.back()}
-                        activeOpacity={0.7}
-                    >
-                        <Ionicons name="arrow-back" size={22} color="#FFFFFF" />
-                    </TouchableOpacity>
-                    <View style={styles.headerCenter}>
-                        <View style={[styles.headerIconBadge, { backgroundColor: tool.color + '25' }]}>
-                            <Ionicons name={tool.icon} size={16} color={tool.color} />
-                        </View>
-                        <Text style={styles.headerTitle}>{t(tool.titleKey)}</Text>
-                    </View>
-                    <View style={{ width: 40 }} />
-                </View>
-
                 <ScrollView
-                    contentContainerStyle={styles.scrollContent}
+                    contentContainerStyle={[
+                        styles.scrollContent,
+                        { paddingBottom: Math.max(insets.bottom, spacing.xxl) + spacing.lg },
+                    ]}
                     keyboardShouldPersistTaps="handled"
                     showsVerticalScrollIndicator={false}
                 >
-                    {/* Tool Explanation */}
-                    <Text style={styles.toolDescription}>{t(tool.descKey)}</Text>
+                    <Text style={[styles.toolDescription, { color: theme.textSecondary }]}>
+                        {t(tool.descKey)}
+                    </Text>
 
-                    {/* File Picker or Preview Area */}
                     {selectedFiles.length === 0 ? (
-                        <TouchableOpacity
-                            style={[styles.emptyPickerCard, { borderColor: tool.color + '40' }]}
+                        <Pressable
+                            style={({ pressed }) => [
+                                styles.emptyPickerCard,
+                                {
+                                    backgroundColor: pressed
+                                        ? theme.surfacePressed
+                                        : theme.surface,
+                                    borderColor: theme.accentBorder,
+                                },
+                            ]}
                             onPress={pickDocument}
-                            activeOpacity={0.8}
+                            accessibilityRole="button"
                         >
-                            <View style={[styles.emptyPickerIcon, { backgroundColor: tool.color + '20' }]}>
-                                <Ionicons name="cloud-upload-outline" size={38} color={tool.color} />
+                            <View
+                                style={[
+                                    styles.emptyPickerIcon,
+                                    {
+                                        backgroundColor: theme.accentSoft,
+                                        borderColor: theme.accentBorder,
+                                    },
+                                ]}
+                            >
+                                <Ionicons
+                                    name="cloud-upload-outline"
+                                    size={32}
+                                    color={theme.accent}
+                                />
                             </View>
-                            <Text style={styles.emptyPickerTitle}>
+                            <Text style={[styles.emptyPickerTitle, { color: theme.text }]}>
                                 {toolId === 'merge' ? t('selectPdfMulti') : t('selectPdf')}
                             </Text>
-                            <Text style={styles.emptyPickerSubtitle}>
+                            <Text
+                                style={[styles.emptyPickerSubtitle, { color: theme.textSecondary }]}
+                            >
                                 {toolId === 'merge'
                                     ? '2つ以上のPDFを選択して結合'
                                     : 'タップして端末内のPDFファイルを選択'}
                             </Text>
-                        </TouchableOpacity>
+                        </Pressable>
                     ) : (
                         <View style={styles.activeContentContainer}>
-                            {/* Merge Mode: List of multiple PDFs with re-ordering */}
                             {toolId === 'merge' ? (
-                                <View style={styles.mergeListSection}>
+                                <View style={styles.sectionStack}>
                                     <View style={styles.sectionHeaderRow}>
-                                        <Text style={styles.sectionTitle}>
+                                        <Text
+                                            style={[styles.sectionKicker, { color: theme.textMuted }]}
+                                        >
                                             結合するファイル ({selectedFiles.length}件)
                                         </Text>
-                                        <TouchableOpacity
-                                            style={styles.addMoreButton}
+                                        <Pressable
+                                            style={({ pressed }) => [
+                                                styles.addMoreButton,
+                                                {
+                                                    backgroundColor: pressed
+                                                        ? theme.surfacePressed
+                                                        : theme.accentSoft,
+                                                    borderColor: theme.accentBorder,
+                                                },
+                                            ]}
                                             onPress={pickDocument}
+                                            accessibilityRole="button"
                                         >
-                                            <Ionicons name="add" size={18} color="#00D9FF" />
-                                            <Text style={styles.addMoreText}>追加</Text>
-                                        </TouchableOpacity>
+                                            <Ionicons name="add" size={16} color={theme.accent} />
+                                            <Text
+                                                style={[
+                                                    styles.addMoreText,
+                                                    { color: theme.accent },
+                                                ]}
+                                            >
+                                                追加
+                                            </Text>
+                                        </Pressable>
                                     </View>
 
                                     {selectedFiles.map((file, idx) => (
-                                        <View key={idx} style={styles.mergeItemCard}>
-                                            <View style={styles.orderBadge}>
-                                                <Text style={styles.orderText}>{idx + 1}</Text>
+                                        <View
+                                            key={`${file.uri}-${idx}`}
+                                            style={[
+                                                styles.mergeItemCard,
+                                                {
+                                                    backgroundColor: theme.surface,
+                                                    borderColor: theme.border,
+                                                },
+                                            ]}
+                                        >
+                                            <View
+                                                style={[
+                                                    styles.orderBadge,
+                                                    { backgroundColor: theme.accent },
+                                                ]}
+                                            >
+                                                <Text
+                                                    style={[
+                                                        styles.orderText,
+                                                        { color: theme.accentOnColor },
+                                                    ]}
+                                                >
+                                                    {idx + 1}
+                                                </Text>
                                             </View>
                                             <View style={styles.mergeItemMeta}>
-                                                <Text style={styles.mergeItemName} numberOfLines={1}>
+                                                <Text
+                                                    style={[
+                                                        styles.mergeItemName,
+                                                        { color: theme.text },
+                                                    ]}
+                                                    numberOfLines={1}
+                                                >
                                                     {file.name}
                                                 </Text>
                                                 {file.size != null && file.size > 0 && (
-                                                    <Text style={styles.mergeItemSize}>
+                                                    <Text
+                                                        style={[
+                                                            styles.mergeItemSize,
+                                                            { color: theme.textMuted },
+                                                        ]}
+                                                    >
                                                         {(file.size / (1024 * 1024)).toFixed(2)} MB
                                                     </Text>
                                                 )}
                                             </View>
                                             <View style={styles.orderActions}>
-                                                <TouchableOpacity
+                                                <Pressable
                                                     onPress={() => moveFile(idx, 'up')}
                                                     disabled={idx === 0}
-                                                    style={[styles.arrowBtn, idx === 0 && { opacity: 0.3 }]}
+                                                    style={[
+                                                        styles.smallIconBtn,
+                                                        { backgroundColor: theme.surfaceElevated },
+                                                        idx === 0 && { opacity: 0.3 },
+                                                    ]}
+                                                    accessibilityRole="button"
                                                 >
-                                                    <Ionicons name="chevron-up" size={18} color="#FFFFFF" />
-                                                </TouchableOpacity>
-                                                <TouchableOpacity
+                                                    <Ionicons
+                                                        name="chevron-up"
+                                                        size={16}
+                                                        color={theme.text}
+                                                    />
+                                                </Pressable>
+                                                <Pressable
                                                     onPress={() => moveFile(idx, 'down')}
                                                     disabled={idx === selectedFiles.length - 1}
                                                     style={[
-                                                        styles.arrowBtn,
-                                                        idx === selectedFiles.length - 1 && { opacity: 0.3 },
+                                                        styles.smallIconBtn,
+                                                        { backgroundColor: theme.surfaceElevated },
+                                                        idx === selectedFiles.length - 1 && {
+                                                            opacity: 0.3,
+                                                        },
                                                     ]}
+                                                    accessibilityRole="button"
                                                 >
-                                                    <Ionicons name="chevron-down" size={18} color="#FFFFFF" />
-                                                </TouchableOpacity>
-                                                <TouchableOpacity
+                                                    <Ionicons
+                                                        name="chevron-down"
+                                                        size={16}
+                                                        color={theme.text}
+                                                    />
+                                                </Pressable>
+                                                <Pressable
                                                     onPress={() => removeFile(idx)}
-                                                    style={styles.deleteBtn}
+                                                    style={[
+                                                        styles.smallIconBtn,
+                                                        { backgroundColor: theme.dangerSoft },
+                                                    ]}
+                                                    accessibilityRole="button"
                                                 >
-                                                    <Ionicons name="close" size={18} color="#FF6B6B" />
-                                                </TouchableOpacity>
+                                                    <Ionicons
+                                                        name="close"
+                                                        size={16}
+                                                        color={theme.danger}
+                                                    />
+                                                </Pressable>
                                             </View>
                                         </View>
                                     ))}
                                 </View>
-                            ) : (toolId === 'split' || toolId === 'pdf2image') ? (
-                                /* Split & PDF-to-Image Mode: Visual Page Selector Grid + Format/Quality Controls */
-                                <View style={styles.splitSection}>
-                                    <View style={styles.fileHeaderBanner}>
-                                        <View style={{ flex: 1 }}>
-                                            <Text style={styles.bannerFileName} numberOfLines={1}>
+                            ) : toolId === 'split' || toolId === 'pdf2image' ? (
+                                <View style={styles.sectionStack}>
+                                    <View
+                                        style={[
+                                            styles.fileHeaderBanner,
+                                            {
+                                                backgroundColor: theme.surface,
+                                                borderColor: theme.border,
+                                            },
+                                        ]}
+                                    >
+                                        <View style={styles.flex}>
+                                            <Text
+                                                style={[
+                                                    styles.bannerFileName,
+                                                    { color: theme.text },
+                                                ]}
+                                                numberOfLines={1}
+                                            >
                                                 {firstFile.name}
                                             </Text>
-                                            <Text style={styles.bannerMeta}>
-                                                全 {totalPages} ページ中 {selectedPages.size} ページ選択中
+                                            <Text
+                                                style={[
+                                                    styles.bannerMeta,
+                                                    { color: theme.textSecondary },
+                                                ]}
+                                            >
+                                                全 {totalPages} ページ中 {selectedPages.size}{' '}
+                                                ページ選択中
                                             </Text>
                                         </View>
-                                        <TouchableOpacity
-                                            style={styles.changeFileSmallBtn}
+                                        <Pressable
+                                            style={({ pressed }) => [
+                                                styles.changeFileSmallBtn,
+                                                {
+                                                    backgroundColor: pressed
+                                                        ? theme.surfacePressed
+                                                        : theme.surfaceElevated,
+                                                    borderColor: theme.border,
+                                                },
+                                            ]}
                                             onPress={pickDocument}
+                                            accessibilityRole="button"
                                         >
-                                            <Text style={styles.changeFileSmallText}>{t('changeFile')}</Text>
-                                        </TouchableOpacity>
+                                            <Text
+                                                style={[
+                                                    styles.changeFileSmallText,
+                                                    { color: theme.text },
+                                                ]}
+                                            >
+                                                {t('changeFile')}
+                                            </Text>
+                                        </Pressable>
                                     </View>
 
-                                    {/* Select All / Deselect All Controls */}
                                     <View style={styles.splitControlsRow}>
-                                        <TouchableOpacity
-                                            style={styles.quickSelectBtn}
+                                        <Pressable
+                                            style={({ pressed }) => [
+                                                styles.quickSelectBtn,
+                                                {
+                                                    backgroundColor: pressed
+                                                        ? theme.surfacePressed
+                                                        : theme.surface,
+                                                    borderColor: theme.border,
+                                                },
+                                            ]}
                                             onPress={selectAllPages}
+                                            accessibilityRole="button"
                                         >
-                                            <Ionicons name="checkbox-outline" size={16} color="#00D9FF" />
-                                            <Text style={styles.quickSelectText}>すべて選択</Text>
-                                        </TouchableOpacity>
-                                        <TouchableOpacity
-                                            style={styles.quickSelectBtn}
+                                            <Ionicons
+                                                name="checkbox-outline"
+                                                size={16}
+                                                color={theme.accent}
+                                            />
+                                            <Text
+                                                style={[
+                                                    styles.quickSelectText,
+                                                    { color: theme.text },
+                                                ]}
+                                            >
+                                                すべて選択
+                                            </Text>
+                                        </Pressable>
+                                        <Pressable
+                                            style={({ pressed }) => [
+                                                styles.quickSelectBtn,
+                                                {
+                                                    backgroundColor: pressed
+                                                        ? theme.surfacePressed
+                                                        : theme.surface,
+                                                    borderColor: theme.border,
+                                                },
+                                            ]}
                                             onPress={deselectAllPages}
+                                            accessibilityRole="button"
                                         >
-                                            <Ionicons name="square-outline" size={16} color="#94A3B8" />
-                                            <Text style={styles.quickSelectText}>選択解除</Text>
-                                        </TouchableOpacity>
+                                            <Ionicons
+                                                name="square-outline"
+                                                size={16}
+                                                color={theme.textMuted}
+                                            />
+                                            <Text
+                                                style={[
+                                                    styles.quickSelectText,
+                                                    { color: theme.text },
+                                                ]}
+                                            >
+                                                選択解除
+                                            </Text>
+                                        </Pressable>
                                     </View>
 
                                     {isLoadingPages ? (
                                         <View style={styles.pageLoadingBox}>
-                                            <ActivityIndicator size="small" color={tool.color} />
-                                            <Text style={styles.pageLoadingText}>ページを読み込み中...</Text>
+                                            <ActivityIndicator size="small" color={theme.accent} />
+                                            <Text
+                                                style={[
+                                                    styles.pageLoadingText,
+                                                    { color: theme.textSecondary },
+                                                ]}
+                                            >
+                                                ページを読み込み中...
+                                            </Text>
                                         </View>
                                     ) : (
                                         <View style={styles.pageGrid}>
@@ -690,17 +845,19 @@ export default function ToolScreen() {
                                                 const thumbUri = thumbnails[idx];
 
                                                 return (
-                                                    <TouchableOpacity
+                                                    <Pressable
                                                         key={pageNum}
                                                         style={[
                                                             styles.pageGridItem,
-                                                            isSelected && {
-                                                                borderColor: tool.color,
-                                                                backgroundColor: tool.color + '18',
+                                                            {
+                                                                backgroundColor: theme.surface,
+                                                                borderColor: isSelected
+                                                                    ? theme.accent
+                                                                    : theme.border,
                                                             },
                                                         ]}
                                                         onPress={() => togglePageSelection(pageNum)}
-                                                        activeOpacity={0.8}
+                                                        accessibilityRole="button"
                                                     >
                                                         {thumbUri ? (
                                                             <Image
@@ -712,134 +869,266 @@ export default function ToolScreen() {
                                                             <View style={styles.pagePlaceholder}>
                                                                 <Ionicons
                                                                     name="document-outline"
-                                                                    size={30}
-                                                                    color={isSelected ? tool.color : '#4B5563'}
+                                                                    size={28}
+                                                                    color={
+                                                                        isSelected
+                                                                            ? theme.accent
+                                                                            : theme.textMuted
+                                                                    }
                                                                 />
                                                             </View>
                                                         )}
-                                                        <TouchableOpacity
+                                                        <Pressable
                                                             style={styles.previewExpandBadge}
                                                             onPress={() => openPagePreview(pageNum)}
-                                                            hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                                                            hitSlop={6}
+                                                            accessibilityRole="button"
                                                         >
-                                                            <Ionicons name="expand-outline" size={12} color="#FFFFFF" />
-                                                        </TouchableOpacity>
+                                                            <Ionicons
+                                                                name="expand-outline"
+                                                                size={12}
+                                                                color="#FFFFFF"
+                                                            />
+                                                        </Pressable>
                                                         <View style={styles.pageNumberBadge}>
-                                                            <Text style={styles.pageNumberText}>{pageNum}</Text>
+                                                            <Text style={styles.pageNumberText}>
+                                                                {pageNum}
+                                                            </Text>
                                                         </View>
                                                         {isSelected && (
                                                             <View
                                                                 style={[
                                                                     styles.checkedBadge,
-                                                                    { backgroundColor: tool.color },
+                                                                    {
+                                                                        backgroundColor:
+                                                                            theme.accent,
+                                                                    },
                                                                 ]}
                                                             >
-                                                                <Ionicons name="checkmark" size={14} color="#FFFFFF" />
+                                                                <Ionicons
+                                                                    name="checkmark"
+                                                                    size={13}
+                                                                    color={theme.accentOnColor}
+                                                                />
                                                             </View>
                                                         )}
-                                                    </TouchableOpacity>
+                                                    </Pressable>
                                                 );
                                             })}
                                         </View>
                                     )}
 
-                                    {/* PDF-to-Image Format & Quality Options */}
                                     {toolId === 'pdf2image' && (
                                         <>
                                             <View style={styles.optionBlock}>
-                                                <Text style={styles.optionHeading}>{t('imageFormatLabel')}</Text>
-                                                <View style={styles.segmentedControl}>
-                                                    {(['jpeg', 'png', 'webp'] as ImageExportFormat[]).map((fmt) => (
-                                                        <TouchableOpacity
-                                                            key={fmt}
-                                                            style={[
-                                                                styles.segmentItem,
-                                                                imageFormat === fmt && styles.segmentItemActive,
-                                                            ]}
-                                                            onPress={() => setImageFormat(fmt)}
-                                                            activeOpacity={0.8}
-                                                        >
-                                                            <Text
+                                                <Text
+                                                    style={[
+                                                        styles.optionHeading,
+                                                        { color: theme.textMuted },
+                                                    ]}
+                                                >
+                                                    {t('imageFormatLabel')}
+                                                </Text>
+                                                <View
+                                                    style={[
+                                                        styles.segmentedControl,
+                                                        {
+                                                            backgroundColor: theme.surface,
+                                                            borderColor: theme.border,
+                                                        },
+                                                    ]}
+                                                >
+                                                    {(
+                                                        ['jpeg', 'png', 'webp'] as ImageExportFormat[]
+                                                    ).map((fmt) => {
+                                                        const active = imageFormat === fmt;
+                                                        return (
+                                                            <Pressable
+                                                                key={fmt}
                                                                 style={[
-                                                                    styles.segmentText,
-                                                                    imageFormat === fmt && {
-                                                                        color: '#00B894',
-                                                                        fontWeight: '700',
+                                                                    styles.segmentItem,
+                                                                    active && {
+                                                                        backgroundColor:
+                                                                            theme.accent,
                                                                     },
                                                                 ]}
+                                                                onPress={() => setImageFormat(fmt)}
+                                                                accessibilityRole="button"
                                                             >
-                                                                {fmt.toUpperCase()}
-                                                            </Text>
-                                                        </TouchableOpacity>
-                                                    ))}
+                                                                <Text
+                                                                    style={[
+                                                                        styles.segmentText,
+                                                                        {
+                                                                            color: active
+                                                                                ? theme.accentOnColor
+                                                                                : theme.textSecondary,
+                                                                            fontWeight: active
+                                                                                ? '700'
+                                                                                : '600',
+                                                                        },
+                                                                    ]}
+                                                                >
+                                                                    {fmt.toUpperCase()}
+                                                                </Text>
+                                                            </Pressable>
+                                                        );
+                                                    })}
                                                 </View>
-                                                <Text style={styles.fieldHint}>
+                                                <Text
+                                                    style={[
+                                                        styles.fieldHint,
+                                                        { color: theme.textMuted },
+                                                    ]}
+                                                >
                                                     {imageFormat === 'jpeg'
                                                         ? t('imageFormatJpegHint')
                                                         : imageFormat === 'png'
-                                                            ? t('imageFormatPngHint')
-                                                            : t('imageFormatWebpHint')}
+                                                          ? t('imageFormatPngHint')
+                                                          : t('imageFormatWebpHint')}
                                                 </Text>
                                             </View>
 
                                             <View style={styles.optionBlock}>
                                                 <View style={styles.qualityHeaderRow}>
-                                                    <Text style={[styles.optionHeading, { marginBottom: 0 }]}>{t('imageResolutionLabel')}</Text>
-                                                    <View style={styles.qualityValuePill}>
-                                                        <Text style={styles.qualityValueText}>
+                                                    <Text
+                                                        style={[
+                                                            styles.optionHeading,
+                                                            {
+                                                                color: theme.textMuted,
+                                                                marginBottom: 0,
+                                                            },
+                                                        ]}
+                                                    >
+                                                        {t('imageResolutionLabel')}
+                                                    </Text>
+                                                    <View
+                                                        style={[
+                                                            styles.valuePill,
+                                                            {
+                                                                backgroundColor: theme.accentSoft,
+                                                                borderColor: theme.accentBorder,
+                                                            },
+                                                        ]}
+                                                    >
+                                                        <Text
+                                                            style={[
+                                                                styles.valuePillText,
+                                                                { color: theme.accent },
+                                                            ]}
+                                                        >
                                                             {imageDpi} DPI
                                                         </Text>
                                                     </View>
                                                 </View>
-                                                <View style={styles.segmentedControl}>
-                                                    {([
-                                                        { label: `${t('dpiLow')}\n100`, value: 100 as ImageExportDpi },
-                                                        { label: `${t('dpiStandard')}\n150`, value: 150 as ImageExportDpi },
-                                                        { label: `${t('dpiHigh')}\n200`, value: 200 as ImageExportDpi },
-                                                        { label: `${t('dpiPrint')}\n300`, value: 300 as ImageExportDpi },
-                                                    ]).map((preset) => (
-                                                        <TouchableOpacity
-                                                            key={preset.value}
-                                                            style={[
-                                                                styles.segmentItem,
-                                                                imageDpi === preset.value &&
-                                                                    styles.segmentItemActive,
-                                                            ]}
-                                                            onPress={() => setImageDpi(preset.value)}
-                                                            activeOpacity={0.8}
-                                                        >
-                                                            <Text
+                                                <View
+                                                    style={[
+                                                        styles.segmentedControl,
+                                                        {
+                                                            backgroundColor: theme.surface,
+                                                            borderColor: theme.border,
+                                                        },
+                                                    ]}
+                                                >
+                                                    {[
+                                                        {
+                                                            label: `${t('dpiLow')}\n100`,
+                                                            value: 100 as ImageExportDpi,
+                                                        },
+                                                        {
+                                                            label: `${t('dpiStandard')}\n150`,
+                                                            value: 150 as ImageExportDpi,
+                                                        },
+                                                        {
+                                                            label: `${t('dpiHigh')}\n200`,
+                                                            value: 200 as ImageExportDpi,
+                                                        },
+                                                        {
+                                                            label: `${t('dpiPrint')}\n300`,
+                                                            value: 300 as ImageExportDpi,
+                                                        },
+                                                    ].map((preset) => {
+                                                        const active = imageDpi === preset.value;
+                                                        return (
+                                                            <Pressable
+                                                                key={preset.value}
                                                                 style={[
-                                                                    styles.presetText,
-                                                                    { textAlign: 'center' },
-                                                                    imageDpi === preset.value && {
-                                                                        color: '#00B894',
-                                                                        fontWeight: '700',
+                                                                    styles.segmentItem,
+                                                                    active && {
+                                                                        backgroundColor:
+                                                                            theme.accent,
                                                                     },
                                                                 ]}
+                                                                onPress={() =>
+                                                                    setImageDpi(preset.value)
+                                                                }
+                                                                accessibilityRole="button"
                                                             >
-                                                                {preset.label}
-                                                            </Text>
-                                                        </TouchableOpacity>
-                                                    ))}
+                                                                <Text
+                                                                    style={[
+                                                                        styles.presetText,
+                                                                        {
+                                                                            textAlign: 'center',
+                                                                            color: active
+                                                                                ? theme.accentOnColor
+                                                                                : theme.textSecondary,
+                                                                            fontWeight: active
+                                                                                ? '700'
+                                                                                : '600',
+                                                                        },
+                                                                    ]}
+                                                                >
+                                                                    {preset.label}
+                                                                </Text>
+                                                            </Pressable>
+                                                        );
+                                                    })}
                                                 </View>
-                                                <Text style={styles.fieldHint}>
+                                                <Text
+                                                    style={[
+                                                        styles.fieldHint,
+                                                        { color: theme.textMuted },
+                                                    ]}
+                                                >
                                                     {imageDpi === 100
                                                         ? t('dpiHint100')
                                                         : imageDpi === 150
-                                                            ? t('dpiHint150')
-                                                            : imageDpi === 200
-                                                                ? t('dpiHint200')
-                                                                : t('dpiHint300')}
+                                                          ? t('dpiHint150')
+                                                          : imageDpi === 200
+                                                            ? t('dpiHint200')
+                                                            : t('dpiHint300')}
                                                 </Text>
                                             </View>
 
                                             <View style={styles.optionBlock}>
                                                 <View style={styles.qualityHeaderRow}>
-                                                    <Text style={[styles.optionHeading, { marginBottom: 0 }]}>{t('imageQualityLabel')}</Text>
+                                                    <Text
+                                                        style={[
+                                                            styles.optionHeading,
+                                                            {
+                                                                color: theme.textMuted,
+                                                                marginBottom: 0,
+                                                            },
+                                                        ]}
+                                                    >
+                                                        {t('imageQualityLabel')}
+                                                    </Text>
                                                     {imageFormat !== 'png' && (
-                                                        <View style={styles.qualityValuePill}>
-                                                            <Text style={styles.qualityValueText}>
+                                                        <View
+                                                            style={[
+                                                                styles.valuePill,
+                                                                {
+                                                                    backgroundColor:
+                                                                        theme.accentSoft,
+                                                                    borderColor: theme.accentBorder,
+                                                                },
+                                                            ]}
+                                                        >
+                                                            <Text
+                                                                style={[
+                                                                    styles.valuePillText,
+                                                                    { color: theme.accent },
+                                                                ]}
+                                                            >
                                                                 {imageQuality}%
                                                             </Text>
                                                         </View>
@@ -847,79 +1136,171 @@ export default function ToolScreen() {
                                                 </View>
 
                                                 {imageFormat === 'png' ? (
-                                                    <View style={styles.losslessInfoBox}>
+                                                    <View
+                                                        style={[
+                                                            styles.losslessInfoBox,
+                                                            {
+                                                                backgroundColor: theme.surface,
+                                                                borderColor: theme.border,
+                                                            },
+                                                        ]}
+                                                    >
                                                         <Ionicons
                                                             name="information-circle-outline"
                                                             size={18}
-                                                            color="#00B894"
+                                                            color={theme.accent}
                                                         />
-                                                        <Text style={styles.losslessInfoText}>
+                                                        <Text
+                                                            style={[
+                                                                styles.losslessInfoText,
+                                                                { color: theme.textSecondary },
+                                                            ]}
+                                                        >
                                                             {t('pngLosslessNote')}
                                                         </Text>
                                                     </View>
                                                 ) : (
                                                     <View style={styles.qualityPanel}>
-                                                        <View style={styles.segmentedControl}>
+                                                        <View
+                                                            style={[
+                                                                styles.segmentedControl,
+                                                                {
+                                                                    backgroundColor: theme.surface,
+                                                                    borderColor: theme.border,
+                                                                },
+                                                            ]}
+                                                        >
                                                             {[
-                                                                { label: `${t('qualityLow')} (50%)`, value: 50 },
-                                                                { label: `${t('qualityMedium')} (75%)`, value: 75 },
-                                                                { label: `${t('qualityHigh')} (90%)`, value: 90 },
-                                                                { label: `${t('qualityMax')} (100%)`, value: 100 },
-                                                            ].map((preset) => (
-                                                                <TouchableOpacity
-                                                                    key={preset.value}
-                                                                    style={[
-                                                                        styles.segmentItem,
-                                                                        imageQuality === preset.value &&
-                                                                            styles.segmentItemActive,
-                                                                    ]}
-                                                                    onPress={() => setImageQuality(preset.value)}
-                                                                    activeOpacity={0.8}
-                                                                >
-                                                                    <Text
+                                                                {
+                                                                    label: `${t('qualityLow')}\n50%`,
+                                                                    value: 50,
+                                                                },
+                                                                {
+                                                                    label: `${t('qualityMedium')}\n75%`,
+                                                                    value: 75,
+                                                                },
+                                                                {
+                                                                    label: `${t('qualityHigh')}\n90%`,
+                                                                    value: 90,
+                                                                },
+                                                                {
+                                                                    label: `${t('qualityMax')}\n100%`,
+                                                                    value: 100,
+                                                                },
+                                                            ].map((preset) => {
+                                                                const active =
+                                                                    imageQuality === preset.value;
+                                                                return (
+                                                                    <Pressable
+                                                                        key={preset.value}
                                                                         style={[
-                                                                            styles.presetText,
-                                                                            imageQuality === preset.value && {
-                                                                                color: '#00B894',
-                                                                                fontWeight: '700',
+                                                                            styles.segmentItem,
+                                                                            active && {
+                                                                                backgroundColor:
+                                                                                    theme.accent,
                                                                             },
                                                                         ]}
+                                                                        onPress={() =>
+                                                                            setImageQuality(
+                                                                                preset.value
+                                                                            )
+                                                                        }
+                                                                        accessibilityRole="button"
                                                                     >
-                                                                        {preset.label}
-                                                                    </Text>
-                                                                </TouchableOpacity>
-                                                            ))}
+                                                                        <Text
+                                                                            style={[
+                                                                                styles.presetText,
+                                                                                {
+                                                                                    textAlign:
+                                                                                        'center',
+                                                                                    color: active
+                                                                                        ? theme.accentOnColor
+                                                                                        : theme.textSecondary,
+                                                                                    fontWeight:
+                                                                                        active
+                                                                                            ? '700'
+                                                                                            : '600',
+                                                                                },
+                                                                            ]}
+                                                                        >
+                                                                            {preset.label}
+                                                                        </Text>
+                                                                    </Pressable>
+                                                                );
+                                                            })}
                                                         </View>
 
-                                                        <View style={styles.qualityStepperRow}>
-                                                            <TouchableOpacity
+                                                        <View
+                                                            style={[
+                                                                styles.qualityStepperRow,
+                                                                {
+                                                                    backgroundColor: theme.surface,
+                                                                    borderColor: theme.border,
+                                                                },
+                                                            ]}
+                                                        >
+                                                            <Pressable
                                                                 style={[
                                                                     styles.stepperBtn,
-                                                                    imageQuality <= 10 && { opacity: 0.35 },
+                                                                    {
+                                                                        backgroundColor:
+                                                                            theme.surfaceElevated,
+                                                                    },
+                                                                    imageQuality <= 10 && {
+                                                                        opacity: 0.35,
+                                                                    },
                                                                 ]}
                                                                 onPress={() => adjustQuality(-5)}
                                                                 disabled={imageQuality <= 10}
+                                                                accessibilityRole="button"
                                                             >
-                                                                <Ionicons name="remove" size={18} color="#FFFFFF" />
-                                                            </TouchableOpacity>
-                                                            <View style={styles.qualityBarTrack}>
+                                                                <Ionicons
+                                                                    name="remove"
+                                                                    size={18}
+                                                                    color={theme.text}
+                                                                />
+                                                            </Pressable>
+                                                            <View
+                                                                style={[
+                                                                    styles.qualityBarTrack,
+                                                                    {
+                                                                        backgroundColor:
+                                                                            theme.surfaceElevated,
+                                                                    },
+                                                                ]}
+                                                            >
                                                                 <View
                                                                     style={[
                                                                         styles.qualityBarFill,
-                                                                        { width: `${imageQuality}%` },
+                                                                        {
+                                                                            width: `${imageQuality}%`,
+                                                                            backgroundColor:
+                                                                                theme.accent,
+                                                                        },
                                                                     ]}
                                                                 />
                                                             </View>
-                                                            <TouchableOpacity
+                                                            <Pressable
                                                                 style={[
                                                                     styles.stepperBtn,
-                                                                    imageQuality >= 100 && { opacity: 0.35 },
+                                                                    {
+                                                                        backgroundColor:
+                                                                            theme.surfaceElevated,
+                                                                    },
+                                                                    imageQuality >= 100 && {
+                                                                        opacity: 0.35,
+                                                                    },
                                                                 ]}
                                                                 onPress={() => adjustQuality(5)}
                                                                 disabled={imageQuality >= 100}
+                                                                accessibilityRole="button"
                                                             >
-                                                                <Ionicons name="add" size={18} color="#FFFFFF" />
-                                                            </TouchableOpacity>
+                                                                <Ionicons
+                                                                    name="add"
+                                                                    size={18}
+                                                                    color={theme.text}
+                                                                />
+                                                            </Pressable>
                                                         </View>
                                                     </View>
                                                 )}
@@ -928,137 +1309,278 @@ export default function ToolScreen() {
                                     )}
                                 </View>
                             ) : (
-                                /* DarkMode, Rotate, Protect, Unlock: Single File Preview + Controls */
-                                <View style={styles.previewSection}>
-                                    <View style={styles.fileHeaderBanner}>
-                                        <View style={{ flex: 1 }}>
-                                            <Text style={styles.bannerFileName} numberOfLines={1}>
-                                                {firstFile.name}
+                                <View style={styles.sectionStack}>
+                                    <View
+                                        style={[
+                                            styles.fileHeaderBanner,
+                                            {
+                                                backgroundColor: theme.surface,
+                                                borderColor: theme.border,
+                                            },
+                                        ]}
+                                    >
+                                        <View style={styles.flex}>
+                                            <Text
+                                                style={[
+                                                    styles.bannerFileName,
+                                                    { color: theme.text },
+                                                ]}
+                                                numberOfLines={1}
+                                            >
+                                                {selectedFiles.length > 1
+                                                    ? t('filesSelected', {
+                                                          count: selectedFiles.length,
+                                                      })
+                                                    : firstFile.name}
                                             </Text>
-                                            {firstFile.size != null && firstFile.size > 0 && (
-                                                <Text style={styles.bannerMeta}>
-                                                    {(firstFile.size / (1024 * 1024)).toFixed(2)} MB
-                                                </Text>
-                                            )}
+                                            {selectedFiles.length === 1 &&
+                                                firstFile.size != null &&
+                                                firstFile.size > 0 && (
+                                                    <Text
+                                                        style={[
+                                                            styles.bannerMeta,
+                                                            { color: theme.textMuted },
+                                                        ]}
+                                                    >
+                                                        {(firstFile.size / (1024 * 1024)).toFixed(
+                                                            2
+                                                        )}{' '}
+                                                        MB
+                                                    </Text>
+                                                )}
                                         </View>
-                                        <TouchableOpacity
-                                            style={styles.changeFileSmallBtn}
+                                        <Pressable
+                                            style={({ pressed }) => [
+                                                styles.changeFileSmallBtn,
+                                                {
+                                                    backgroundColor: pressed
+                                                        ? theme.surfacePressed
+                                                        : theme.surfaceElevated,
+                                                    borderColor: theme.border,
+                                                },
+                                            ]}
                                             onPress={pickDocument}
+                                            accessibilityRole="button"
                                         >
-                                            <Text style={styles.changeFileSmallText}>{t('changeFile')}</Text>
-                                        </TouchableOpacity>
+                                            <Text
+                                                style={[
+                                                    styles.changeFileSmallText,
+                                                    { color: theme.text },
+                                                ]}
+                                            >
+                                                {t('changeFile')}
+                                            </Text>
+                                        </Pressable>
                                     </View>
 
-                                    {/* Interactive Live PDF Preview for DarkMode / Rotate */}
                                     {(toolId === 'darkmode' || toolId === 'rotate') && (
-                                        <View style={styles.pdfPreviewFrame}>
+                                        <View
+                                            style={[
+                                                styles.pdfPreviewFrame,
+                                                {
+                                                    backgroundColor: theme.surface,
+                                                    borderColor: theme.border,
+                                                },
+                                            ]}
+                                        >
                                             <Pdf
                                                 source={{ uri: firstFile.uri, cache: true }}
-                                                style={styles.pdfPreview}
-                                                onError={(err) => console.log('Preview error:', err)}
+                                                style={[
+                                                    styles.pdfPreview,
+                                                    { backgroundColor: theme.surfaceElevated },
+                                                ]}
+                                                onError={(err) =>
+                                                    console.log('Preview error:', err)
+                                                }
                                                 fitPolicy={0}
                                                 singlePage={true}
                                             />
                                         </View>
                                     )}
 
-                                    {/* Tool-specific Option Controls */}
                                     {toolId === 'darkmode' && (
                                         <View style={styles.optionBlock}>
-                                            <Text style={styles.optionHeading}>{t('conversionMode')}</Text>
-                                            <View style={styles.segmentedControl}>
-                                                {(['smart', 'standard', 'raster'] as const).map((mode) => (
-                                                    <TouchableOpacity
-                                                        key={mode}
-                                                        style={[
-                                                            styles.segmentItem,
-                                                            conversionMode === mode && styles.segmentItemActive,
-                                                        ]}
-                                                        onPress={() => setConversionMode(mode)}
-                                                        activeOpacity={0.8}
-                                                    >
-                                                        <Text
-                                                            style={[
-                                                                styles.segmentText,
-                                                                conversionMode === mode && styles.segmentTextActive,
-                                                            ]}
-                                                        >
-                                                            {mode === 'smart'
-                                                                ? t('modeSmartShort')
-                                                                : mode === 'standard'
-                                                                    ? t('modeStandardShort')
-                                                                    : t('modeRasterShort')}
-                                                        </Text>
-                                                    </TouchableOpacity>
-                                                ))}
+                                            <Text
+                                                style={[
+                                                    styles.optionHeading,
+                                                    { color: theme.textMuted },
+                                                ]}
+                                            >
+                                                {t('conversionMode')}
+                                            </Text>
+                                            <View
+                                                style={[
+                                                    styles.segmentedControl,
+                                                    {
+                                                        backgroundColor: theme.surface,
+                                                        borderColor: theme.border,
+                                                    },
+                                                ]}
+                                            >
+                                                {(['smart', 'standard', 'raster'] as const).map(
+                                                    (mode) => {
+                                                        const active = conversionMode === mode;
+                                                        return (
+                                                            <Pressable
+                                                                key={mode}
+                                                                style={[
+                                                                    styles.segmentItem,
+                                                                    active && {
+                                                                        backgroundColor:
+                                                                            theme.accent,
+                                                                    },
+                                                                ]}
+                                                                onPress={() =>
+                                                                    setConversionMode(mode)
+                                                                }
+                                                                accessibilityRole="button"
+                                                            >
+                                                                <Text
+                                                                    style={[
+                                                                        styles.segmentText,
+                                                                        {
+                                                                            color: active
+                                                                                ? theme.accentOnColor
+                                                                                : theme.textSecondary,
+                                                                            fontWeight: active
+                                                                                ? '700'
+                                                                                : '600',
+                                                                        },
+                                                                    ]}
+                                                                >
+                                                                    {mode === 'smart'
+                                                                        ? t('modeSmartShort')
+                                                                        : mode === 'standard'
+                                                                          ? t('modeStandardShort')
+                                                                          : t('modeRasterShort')}
+                                                                </Text>
+                                                            </Pressable>
+                                                        );
+                                                    }
+                                                )}
                                             </View>
-                                            <Text style={styles.fieldHint}>
+                                            <Text
+                                                style={[
+                                                    styles.fieldHint,
+                                                    { color: theme.textMuted },
+                                                ]}
+                                            >
                                                 {conversionMode === 'smart'
                                                     ? t('modeSmartHint')
                                                     : conversionMode === 'standard'
-                                                        ? t('modeStandardHint')
-                                                        : t('modeRasterHint')}
+                                                      ? t('modeStandardHint')
+                                                      : t('modeRasterHint')}
                                             </Text>
                                         </View>
                                     )}
 
                                     {toolId === 'rotate' && (
                                         <View style={styles.optionBlock}>
-                                            <Text style={styles.optionHeading}>{t('rotationLabel')}</Text>
-                                            <View style={styles.segmentedControl}>
-                                                {[90, 180, 270].map((deg) => (
-                                                    <TouchableOpacity
-                                                        key={deg}
-                                                        style={[
-                                                            styles.segmentItem,
-                                                            rotationAngle === deg && styles.segmentItemActive,
-                                                        ]}
-                                                        onPress={() => setRotationAngle(deg as any)}
-                                                        activeOpacity={0.8}
-                                                    >
-                                                        <Text
+                                            <Text
+                                                style={[
+                                                    styles.optionHeading,
+                                                    { color: theme.textMuted },
+                                                ]}
+                                            >
+                                                {t('rotationLabel')}
+                                            </Text>
+                                            <View
+                                                style={[
+                                                    styles.segmentedControl,
+                                                    {
+                                                        backgroundColor: theme.surface,
+                                                        borderColor: theme.border,
+                                                    },
+                                                ]}
+                                            >
+                                                {([90, 180, 270] as const).map((deg) => {
+                                                    const active = rotationAngle === deg;
+                                                    return (
+                                                        <Pressable
+                                                            key={deg}
                                                             style={[
-                                                                styles.segmentText,
-                                                                rotationAngle === deg && styles.segmentTextActive,
+                                                                styles.segmentItem,
+                                                                active && {
+                                                                    backgroundColor: theme.accent,
+                                                                },
                                                             ]}
+                                                            onPress={() => setRotationAngle(deg)}
+                                                            accessibilityRole="button"
                                                         >
-                                                            +{deg}°
-                                                        </Text>
-                                                    </TouchableOpacity>
-                                                ))}
+                                                            <Text
+                                                                style={[
+                                                                    styles.segmentText,
+                                                                    {
+                                                                        color: active
+                                                                            ? theme.accentOnColor
+                                                                            : theme.textSecondary,
+                                                                        fontWeight: active
+                                                                            ? '700'
+                                                                            : '600',
+                                                                    },
+                                                                ]}
+                                                            >
+                                                                +{deg}°
+                                                            </Text>
+                                                        </Pressable>
+                                                    );
+                                                })}
                                             </View>
                                         </View>
                                     )}
 
                                     {(toolId === 'unlock' || toolId === 'protect') && (
                                         <View style={styles.optionBlock}>
-                                            <Text style={styles.optionHeading}>{t('passwordLabel')}</Text>
-                                            <View style={styles.inputWithIcon}>
+                                            <Text
+                                                style={[
+                                                    styles.optionHeading,
+                                                    { color: theme.textMuted },
+                                                ]}
+                                            >
+                                                {t('passwordLabel')}
+                                            </Text>
+                                            <View
+                                                style={[
+                                                    styles.inputWithIcon,
+                                                    {
+                                                        backgroundColor: theme.surface,
+                                                        borderColor: theme.border,
+                                                    },
+                                                ]}
+                                            >
                                                 <Ionicons
                                                     name="key-outline"
                                                     size={18}
-                                                    color="#64748B"
+                                                    color={theme.textMuted}
                                                     style={{ marginRight: 10 }}
                                                 />
                                                 <TextInput
-                                                    style={styles.inputInner}
+                                                    style={[
+                                                        styles.inputInner,
+                                                        { color: theme.text },
+                                                    ]}
                                                     value={passwordInput}
                                                     onChangeText={setPasswordInput}
                                                     placeholder={t('passwordPlaceholder')}
-                                                    placeholderTextColor="#64748B"
+                                                    placeholderTextColor={theme.textMuted}
                                                     secureTextEntry={!showPassword}
                                                     autoCapitalize="none"
                                                 />
-                                                <TouchableOpacity
+                                                <Pressable
                                                     onPress={() => setShowPassword(!showPassword)}
-                                                    style={{ padding: 4 }}
+                                                    style={{ padding: 6 }}
+                                                    accessibilityRole="button"
                                                 >
                                                     <Ionicons
-                                                        name={showPassword ? 'eye-off-outline' : 'eye-outline'}
+                                                        name={
+                                                            showPassword
+                                                                ? 'eye-off-outline'
+                                                                : 'eye-outline'
+                                                        }
                                                         size={20}
-                                                        color="#64748B"
+                                                        color={theme.textMuted}
                                                     />
-                                                </TouchableOpacity>
+                                                </Pressable>
                                             </View>
                                         </View>
                                     )}
@@ -1067,27 +1589,39 @@ export default function ToolScreen() {
 
                             {/* Output Filename Field */}
                             <View style={styles.optionBlock}>
-                                <Text style={styles.optionHeading}>
-                                    {toolId === 'pdf2image' ? t('outputFilePrefix') : t('outputFilename')}
+                                <Text style={[styles.optionHeading, { color: theme.textMuted }]}>
+                                    {toolId === 'pdf2image'
+                                        ? t('outputFilePrefix')
+                                        : t('outputFilename')}
                                 </Text>
-                                <View style={styles.inputWithIcon}>
+                                <View
+                                    style={[
+                                        styles.inputWithIcon,
+                                        {
+                                            backgroundColor: theme.surface,
+                                            borderColor: theme.border,
+                                        },
+                                    ]}
+                                >
                                     <Ionicons
                                         name="pencil-outline"
                                         size={18}
-                                        color="#64748B"
+                                        color={theme.textMuted}
                                         style={{ marginRight: 10 }}
                                     />
                                     <TextInput
-                                        style={styles.inputInner}
+                                        style={[styles.inputInner, { color: theme.text }]}
                                         value={outputFilename}
                                         onChangeText={setOutputFilename}
-                                        placeholder={toolId === 'pdf2image' ? 'document' : 'output.pdf'}
-                                        placeholderTextColor="#64748B"
+                                        placeholder={
+                                            toolId === 'pdf2image' ? 'document' : 'output.pdf'
+                                        }
+                                        placeholderTextColor={theme.textMuted}
                                         autoCapitalize="none"
                                     />
                                 </View>
                                 {toolId === 'pdf2image' && (
-                                    <Text style={styles.fieldHint}>
+                                    <Text style={[styles.fieldHint, { color: theme.textMuted }]}>
                                         {t('outputFilePrefixHint', {
                                             example: `${(outputFilename || 'page').replace(/\.(pdf|jpe?g|png|webp)$/i, '')}_p${Array.from(selectedPages).sort((a, b) => a - b)[0] || 1}.${imageFormat === 'jpeg' ? 'jpg' : imageFormat}`,
                                         })}
@@ -1096,42 +1630,70 @@ export default function ToolScreen() {
                             </View>
 
                             {/* Primary Action Button */}
-                            <TouchableOpacity
-                                style={[
+                            <Pressable
+                                style={({ pressed }) => [
                                     styles.executeButton,
-                                    { backgroundColor: tool.color },
-                                    isProcessing && { opacity: 0.6 },
+                                    {
+                                        backgroundColor: theme.accent,
+                                        opacity: isProcessing || pressed ? 0.8 : 1,
+                                    },
                                 ]}
                                 onPress={handleExecute}
                                 disabled={isProcessing}
-                                activeOpacity={0.85}
+                                accessibilityRole="button"
                             >
                                 {isProcessing ? (
                                     <View style={styles.buttonInnerRow}>
-                                        <ActivityIndicator size="small" color="#FFFFFF" />
-                                        <Text style={styles.executeButtonText}>
+                                        <ActivityIndicator
+                                            size="small"
+                                            color={theme.accentOnColor}
+                                        />
+                                        <Text
+                                            style={[
+                                                styles.executeButtonText,
+                                                { color: theme.accentOnColor },
+                                            ]}
+                                        >
                                             {status || t('processing')}
                                         </Text>
                                     </View>
                                 ) : (
                                     <View style={styles.buttonInnerRow}>
-                                        <Ionicons name={tool.icon} size={20} color="#FFFFFF" />
-                                        <Text style={styles.executeButtonText}>
+                                        <Ionicons
+                                            name={tool.icon}
+                                            size={iconSize.md}
+                                            color={theme.accentOnColor}
+                                        />
+                                        <Text
+                                            style={[
+                                                styles.executeButtonText,
+                                                { color: theme.accentOnColor },
+                                            ]}
+                                        >
                                             {toolId === 'split'
                                                 ? `選択した ${selectedPages.size} ページを抽出`
                                                 : toolId === 'pdf2image'
-                                                    ? t('convertSelectedPagesToImages', { count: selectedPages.size })
+                                                  ? t('convertSelectedPagesToImages', {
+                                                        count: selectedPages.size,
+                                                    })
+                                                  : selectedFiles.length > 1 &&
+                                                      toolId === 'darkmode'
+                                                    ? t('convertAll', {
+                                                          count: selectedFiles.length,
+                                                      })
                                                     : t(tool.actionTextKey)}
                                         </Text>
                                     </View>
                                 )}
-                            </TouchableOpacity>
+                            </Pressable>
 
-                            {status ? <Text style={styles.statusLabel}>{status}</Text> : null}
+                            {status ? (
+                                <Text style={[styles.statusLabel, { color: theme.textSecondary }]}>
+                                    {status}
+                                </Text>
+                            ) : null}
                         </View>
                     )}
-
-                    <View style={{ height: 40 }} />
                 </ScrollView>
             </KeyboardAvoidingView>
 
@@ -1142,19 +1704,27 @@ export default function ToolScreen() {
                 animationType="fade"
                 onRequestClose={() => setPreviewModalPage(null)}
             >
-                <View style={styles.previewModalBackdrop}>
-                    <View style={[styles.previewModalHeader, { paddingTop: Math.max(insets.top, 16) }]}>
+                <View
+                    style={[
+                        styles.previewModalBackdrop,
+                        { backgroundColor: theme.viewerBackground },
+                    ]}
+                >
+                    <View
+                        style={[styles.previewModalHeader, { paddingTop: Math.max(insets.top, 16) }]}
+                    >
                         <Text style={styles.previewModalTitle}>
                             {previewModalPage !== null
                                 ? t('pagePreviewTitle', { page: previewModalPage })
                                 : ''}
                         </Text>
-                        <TouchableOpacity
+                        <Pressable
                             style={styles.previewModalCloseBtn}
                             onPress={() => setPreviewModalPage(null)}
+                            accessibilityRole="button"
                         >
                             <Ionicons name="close" size={22} color="#FFFFFF" />
-                        </TouchableOpacity>
+                        </Pressable>
                     </View>
 
                     <View style={styles.previewModalBody}>
@@ -1165,7 +1735,7 @@ export default function ToolScreen() {
                                 resizeMode="contain"
                             />
                         ) : (
-                            <ActivityIndicator size="large" color={tool.color} />
+                            <ActivityIndicator size="large" color={theme.accent} />
                         )}
                         {isLoadingHighRes && highResPreviewUri && (
                             <View style={styles.previewModalSpinnerBadge}>
@@ -1181,25 +1751,30 @@ export default function ToolScreen() {
                                 { paddingBottom: Math.max(insets.bottom, 20) },
                             ]}
                         >
-                            <TouchableOpacity
+                            <Pressable
                                 style={[
                                     styles.previewNavBtn,
                                     previewModalPage <= 1 && { opacity: 0.3 },
                                 ]}
                                 disabled={previewModalPage <= 1}
                                 onPress={() => openPagePreview(previewModalPage - 1)}
+                                accessibilityRole="button"
                             >
                                 <Ionicons name="chevron-back" size={22} color="#FFFFFF" />
-                            </TouchableOpacity>
+                            </Pressable>
 
-                            <TouchableOpacity
+                            <Pressable
                                 style={[
                                     styles.previewToggleSelectBtn,
                                     selectedPages.has(previewModalPage)
-                                        ? { backgroundColor: '#1E2536', borderColor: '#475569' }
-                                        : { backgroundColor: tool.color, borderColor: tool.color },
+                                        ? { backgroundColor: '#1C1C21', borderColor: '#3A3A44' }
+                                        : {
+                                              backgroundColor: theme.accent,
+                                              borderColor: theme.accent,
+                                          },
                                 ]}
                                 onPress={() => togglePageSelection(previewModalPage)}
+                                accessibilityRole="button"
                             >
                                 <Ionicons
                                     name={
@@ -1215,18 +1790,19 @@ export default function ToolScreen() {
                                         ? t('deselectThisPage')
                                         : t('selectThisPage')}
                                 </Text>
-                            </TouchableOpacity>
+                            </Pressable>
 
-                            <TouchableOpacity
+                            <Pressable
                                 style={[
                                     styles.previewNavBtn,
                                     previewModalPage >= totalPages && { opacity: 0.3 },
                                 ]}
                                 disabled={previewModalPage >= totalPages}
                                 onPress={() => openPagePreview(previewModalPage + 1)}
+                                accessibilityRole="button"
                             >
                                 <Ionicons name="chevron-forward" size={22} color="#FFFFFF" />
-                            </TouchableOpacity>
+                            </Pressable>
                         </View>
                     )}
                 </View>
@@ -1238,474 +1814,328 @@ export default function ToolScreen() {
 const styles = StyleSheet.create({
     container: {
         flex: 1,
-        backgroundColor: '#0E1117',
     },
-    header: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        paddingHorizontal: 16,
-        paddingBottom: 12,
-        backgroundColor: '#0E1117',
-        borderBottomWidth: 1,
-        borderBottomColor: '#1A1F2C',
+    flex: {
+        flex: 1,
     },
-    backButton: {
+    headerToolPill: {
         width: 40,
         height: 40,
-        borderRadius: 20,
-        backgroundColor: '#161B26',
+        borderRadius: radius.md,
+        borderWidth: 1,
         justifyContent: 'center',
         alignItems: 'center',
-    },
-    headerCenter: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: 8,
-    },
-    headerIconBadge: {
-        width: 28,
-        height: 28,
-        borderRadius: 8,
-        justifyContent: 'center',
-        alignItems: 'center',
-    },
-    headerTitle: {
-        fontSize: 17,
-        fontWeight: '700',
-        color: '#FFFFFF',
     },
     scrollContent: {
-        paddingHorizontal: 16,
-        paddingTop: 16,
-        paddingBottom: 40,
+        padding: spacing.lg,
     },
     toolDescription: {
         fontSize: 13,
-        color: '#94A3B8',
-        marginBottom: 16,
-        lineHeight: 18,
+        lineHeight: 19,
+        marginBottom: spacing.lg,
     },
     emptyPickerCard: {
-        backgroundColor: '#151922',
-        borderRadius: 20,
-        paddingVertical: 48,
-        paddingHorizontal: 24,
-        alignItems: 'center',
-        justifyContent: 'center',
+        borderRadius: radius.xl,
         borderWidth: 1.5,
         borderStyle: 'dashed',
-        marginTop: 10,
+        paddingVertical: 44,
+        paddingHorizontal: spacing.xl,
+        alignItems: 'center',
+        justifyContent: 'center',
     },
     emptyPickerIcon: {
-        width: 76,
-        height: 76,
-        borderRadius: 38,
+        width: 64,
+        height: 64,
+        borderRadius: radius.lg,
+        borderWidth: 1,
         justifyContent: 'center',
         alignItems: 'center',
-        marginBottom: 16,
+        marginBottom: spacing.lg,
     },
     emptyPickerTitle: {
         fontSize: 17,
         fontWeight: '700',
-        color: '#FFFFFF',
         marginBottom: 6,
     },
     emptyPickerSubtitle: {
         fontSize: 13,
-        color: '#64748B',
         textAlign: 'center',
     },
     activeContentContainer: {
-        gap: 16,
+        gap: spacing.lg,
     },
-    fileHeaderBanner: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        backgroundColor: '#151922',
-        borderRadius: 14,
-        paddingHorizontal: 16,
-        paddingVertical: 12,
-        borderWidth: 1,
-        borderColor: '#232938',
-        marginBottom: 12,
-    },
-    bannerFileName: {
-        fontSize: 14,
-        fontWeight: '700',
-        color: '#FFFFFF',
-        marginBottom: 2,
-    },
-    bannerMeta: {
-        fontSize: 12,
-        color: '#64748B',
-    },
-    changeFileSmallBtn: {
-        paddingVertical: 6,
-        paddingHorizontal: 12,
-        backgroundColor: '#1E2536',
-        borderRadius: 8,
-    },
-    changeFileSmallText: {
-        fontSize: 12,
-        fontWeight: '600',
-        color: '#00D9FF',
-    },
-    // Merge styles
-    mergeListSection: {
-        gap: 10,
+    sectionStack: {
+        gap: spacing.md,
     },
     sectionHeaderRow: {
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'space-between',
-        marginBottom: 4,
     },
-    sectionTitle: {
-        fontSize: 13,
+    sectionKicker: {
+        fontSize: 11,
         fontWeight: '700',
-        color: '#94A3B8',
         textTransform: 'uppercase',
-        letterSpacing: 0.5,
+        letterSpacing: 0.8,
     },
     addMoreButton: {
         flexDirection: 'row',
         alignItems: 'center',
         gap: 4,
-        backgroundColor: '#162338',
         paddingHorizontal: 12,
-        paddingVertical: 6,
-        borderRadius: 8,
+        minHeight: 36,
+        borderRadius: radius.md,
+        borderWidth: 1,
     },
     addMoreText: {
-        fontSize: 12,
+        fontSize: 13,
         fontWeight: '700',
-        color: '#00D9FF',
     },
     mergeItemCard: {
         flexDirection: 'row',
         alignItems: 'center',
-        backgroundColor: '#151922',
-        borderRadius: 14,
-        padding: 12,
+        padding: spacing.md,
+        borderRadius: radius.lg,
         borderWidth: 1,
-        borderColor: '#232938',
-        gap: 10,
+        gap: spacing.md,
     },
     orderBadge: {
-        width: 26,
-        height: 26,
-        borderRadius: 13,
-        backgroundColor: '#0984E3',
+        width: 28,
+        height: 28,
+        borderRadius: radius.sm,
         justifyContent: 'center',
         alignItems: 'center',
     },
     orderText: {
         fontSize: 12,
-        fontWeight: '700',
-        color: '#FFFFFF',
+        fontWeight: '800',
     },
     mergeItemMeta: {
         flex: 1,
     },
     mergeItemName: {
-        fontSize: 13,
+        fontSize: 14,
         fontWeight: '600',
-        color: '#FFFFFF',
     },
     mergeItemSize: {
         fontSize: 11,
-        color: '#64748B',
         marginTop: 2,
     },
     orderActions: {
         flexDirection: 'row',
-        alignItems: 'center',
-        gap: 4,
+        gap: 6,
     },
-    arrowBtn: {
-        width: 32,
-        height: 32,
-        borderRadius: 8,
-        backgroundColor: '#1E2536',
+    smallIconBtn: {
+        width: 34,
+        height: 34,
+        borderRadius: radius.sm,
         justifyContent: 'center',
         alignItems: 'center',
     },
-    deleteBtn: {
-        width: 32,
-        height: 32,
-        borderRadius: 8,
-        backgroundColor: '#2D1F24',
+    fileHeaderBanner: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        padding: spacing.md,
+        borderRadius: radius.lg,
+        borderWidth: 1,
+        gap: spacing.md,
+    },
+    bannerFileName: {
+        fontSize: 14,
+        fontWeight: '700',
+    },
+    bannerMeta: {
+        fontSize: 12,
+        marginTop: 2,
+    },
+    changeFileSmallBtn: {
+        paddingHorizontal: 12,
+        minHeight: 36,
+        borderRadius: radius.sm,
+        borderWidth: 1,
         justifyContent: 'center',
         alignItems: 'center',
-        marginLeft: 4,
     },
-    // Split Section styles
-    splitSection: {
-        gap: 12,
+    changeFileSmallText: {
+        fontSize: 12,
+        fontWeight: '700',
     },
     splitControlsRow: {
         flexDirection: 'row',
-        gap: 10,
+        gap: spacing.sm,
     },
     quickSelectBtn: {
+        flex: 1,
         flexDirection: 'row',
         alignItems: 'center',
+        justifyContent: 'center',
         gap: 6,
-        backgroundColor: '#151922',
-        paddingHorizontal: 12,
-        paddingVertical: 8,
-        borderRadius: 10,
+        minHeight: 42,
+        borderRadius: radius.md,
         borderWidth: 1,
-        borderColor: '#232938',
     },
     quickSelectText: {
-        fontSize: 12,
+        fontSize: 13,
         fontWeight: '600',
-        color: '#CBD5E1',
     },
     pageLoadingBox: {
-        paddingVertical: 40,
+        flexDirection: 'row',
         alignItems: 'center',
-        gap: 10,
+        justifyContent: 'center',
+        gap: spacing.sm,
+        paddingVertical: spacing.xl,
     },
     pageLoadingText: {
         fontSize: 13,
-        color: '#94A3B8',
     },
     pageGrid: {
         flexDirection: 'row',
         flexWrap: 'wrap',
-        gap: 12,
-        marginTop: 4,
+        gap: 10,
     },
     pageGridItem: {
-        width: (SCREEN_WIDTH - 32 - 24) / 3,
-        height: ((SCREEN_WIDTH - 32 - 24) / 3) * 1.35,
-        backgroundColor: '#151922',
-        borderRadius: 12,
-        borderWidth: 1.5,
-        borderColor: '#232938',
+        width: (SCREEN_WIDTH - 32 - 20) / 3,
+        height: ((SCREEN_WIDTH - 32 - 20) / 3) * 1.32,
+        borderRadius: radius.md,
+        borderWidth: 2,
         overflow: 'hidden',
         position: 'relative',
-        justifyContent: 'center',
-        alignItems: 'center',
-    },
-    pageGridItemSelected: {
-        borderColor: '#FD79A8',
-        backgroundColor: '#2A1A24',
     },
     pageThumbnail: {
         width: '100%',
         height: '100%',
     },
     pagePlaceholder: {
+        flex: 1,
+        justifyContent: 'center',
+        alignItems: 'center',
+    },
+    previewExpandBadge: {
+        position: 'absolute',
+        top: 5,
+        left: 5,
+        width: 24,
+        height: 24,
+        borderRadius: 12,
+        backgroundColor: 'rgba(10, 10, 11, 0.68)',
         justifyContent: 'center',
         alignItems: 'center',
     },
     pageNumberBadge: {
         position: 'absolute',
-        bottom: 6,
-        left: 6,
-        backgroundColor: 'rgba(0, 0, 0, 0.7)',
+        bottom: 5,
+        left: 5,
+        backgroundColor: 'rgba(10, 10, 11, 0.75)',
         paddingHorizontal: 6,
         paddingVertical: 2,
-        borderRadius: 6,
+        borderRadius: 5,
     },
     pageNumberText: {
-        fontSize: 11,
+        fontSize: 10,
         fontWeight: '700',
         color: '#FFFFFF',
     },
     checkedBadge: {
         position: 'absolute',
-        top: 6,
-        right: 6,
+        top: 5,
+        right: 5,
         width: 22,
         height: 22,
         borderRadius: 11,
-        backgroundColor: '#FD79A8',
         justifyContent: 'center',
         alignItems: 'center',
-    },
-    // Preview Section
-    previewSection: {
-        gap: 14,
     },
     pdfPreviewFrame: {
         height: 260,
-        backgroundColor: '#151922',
-        borderRadius: 16,
-        overflow: 'hidden',
+        borderRadius: radius.lg,
         borderWidth: 1,
-        borderColor: '#232938',
+        overflow: 'hidden',
     },
     pdfPreview: {
         flex: 1,
-        backgroundColor: '#1E2330',
+        width: '100%',
     },
     optionBlock: {
-        marginTop: 4,
+        gap: spacing.sm,
     },
     optionHeading: {
-        fontSize: 12,
+        fontSize: 11,
         fontWeight: '700',
-        color: '#94A3B8',
         textTransform: 'uppercase',
         letterSpacing: 0.8,
-        marginBottom: 8,
-        marginLeft: 2,
+        paddingHorizontal: 2,
     },
     segmentedControl: {
         flexDirection: 'row',
-        backgroundColor: '#151922',
-        borderRadius: 12,
-        padding: 4,
+        borderRadius: radius.md,
         borderWidth: 1,
-        borderColor: '#232938',
-        gap: 4,
+        padding: 3,
+        gap: 3,
     },
     segmentItem: {
         flex: 1,
-        paddingVertical: 10,
-        borderRadius: 8,
-        alignItems: 'center',
+        minHeight: 42,
+        borderRadius: radius.sm,
         justifyContent: 'center',
-    },
-    segmentItemActive: {
-        backgroundColor: '#242D3D',
+        alignItems: 'center',
+        paddingHorizontal: 4,
+        paddingVertical: 6,
     },
     segmentText: {
         fontSize: 13,
-        fontWeight: '600',
-        color: '#64748B',
     },
-    segmentTextActive: {
-        color: '#00D9FF',
-        fontWeight: '700',
+    presetText: {
+        fontSize: 11,
+        lineHeight: 14,
     },
     fieldHint: {
-        fontSize: 11,
-        color: '#64748B',
-        marginTop: 6,
-        marginLeft: 4,
-        lineHeight: 15,
-    },
-    inputWithIcon: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        backgroundColor: '#151922',
-        borderRadius: 12,
-        paddingHorizontal: 14,
-        borderWidth: 1,
-        borderColor: '#232938',
-        height: 48,
-    },
-    inputInner: {
-        flex: 1,
-        color: '#FFFFFF',
-        fontSize: 14,
-        paddingVertical: 8,
-    },
-    executeButton: {
-        borderRadius: 14,
-        height: 54,
-        alignItems: 'center',
-        justifyContent: 'center',
-        marginTop: 10,
-        shadowColor: '#000',
-        shadowOffset: { width: 0, height: 4 },
-        shadowOpacity: 0.3,
-        shadowRadius: 8,
-        elevation: 4,
-    },
-    buttonInnerRow: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: 10,
-    },
-    executeButtonText: {
-        color: '#FFFFFF',
-        fontSize: 16,
-        fontWeight: '700',
-        letterSpacing: 0.2,
-    },
-    statusLabel: {
-        marginTop: 12,
         fontSize: 12,
-        color: '#94A3B8',
-        textAlign: 'center',
-    },
-    previewExpandBadge: {
-        position: 'absolute',
-        top: 6,
-        left: 6,
-        width: 24,
-        height: 24,
-        borderRadius: 12,
-        backgroundColor: 'rgba(0, 0, 0, 0.65)',
-        justifyContent: 'center',
-        alignItems: 'center',
+        lineHeight: 17,
+        paddingHorizontal: 2,
     },
     qualityHeaderRow: {
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'space-between',
-        marginBottom: 8,
     },
-    qualityValuePill: {
-        backgroundColor: '#00B89425',
-        borderWidth: 1,
-        borderColor: '#00B89460',
+    valuePill: {
         paddingHorizontal: 10,
-        paddingVertical: 2,
-        borderRadius: 10,
+        paddingVertical: 3,
+        borderRadius: radius.full,
+        borderWidth: 1,
     },
-    qualityValueText: {
-        fontSize: 12,
+    valuePillText: {
+        fontSize: 11,
         fontWeight: '700',
-        color: '#00B894',
     },
     losslessInfoBox: {
         flexDirection: 'row',
         alignItems: 'center',
-        gap: 8,
-        backgroundColor: '#151922',
-        borderRadius: 12,
-        paddingHorizontal: 14,
-        paddingVertical: 12,
+        gap: spacing.sm,
+        padding: spacing.md,
+        borderRadius: radius.md,
         borderWidth: 1,
-        borderColor: '#232938',
     },
     losslessInfoText: {
         flex: 1,
         fontSize: 12,
-        color: '#CBD5E1',
         lineHeight: 17,
     },
     qualityPanel: {
-        gap: 10,
-    },
-    presetText: {
-        fontSize: 11,
-        fontWeight: '600',
-        color: '#64748B',
+        gap: spacing.sm,
     },
     qualityStepperRow: {
         flexDirection: 'row',
         alignItems: 'center',
-        gap: 10,
-        backgroundColor: '#151922',
-        borderRadius: 12,
-        padding: 8,
+        gap: spacing.md,
+        padding: spacing.sm,
+        borderRadius: radius.md,
         borderWidth: 1,
-        borderColor: '#232938',
     },
     stepperBtn: {
-        width: 34,
-        height: 34,
-        borderRadius: 8,
-        backgroundColor: '#1E2536',
+        width: 38,
+        height: 38,
+        borderRadius: radius.sm,
         justifyContent: 'center',
         alignItems: 'center',
     },
@@ -1713,35 +2143,66 @@ const styles = StyleSheet.create({
         flex: 1,
         height: 8,
         borderRadius: 4,
-        backgroundColor: '#232938',
         overflow: 'hidden',
     },
     qualityBarFill: {
         height: '100%',
-        backgroundColor: '#00B894',
         borderRadius: 4,
+    },
+    inputWithIcon: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        borderRadius: radius.md,
+        borderWidth: 1,
+        paddingHorizontal: spacing.md,
+        minHeight: 48,
+    },
+    inputInner: {
+        flex: 1,
+        fontSize: 15,
+        paddingVertical: 10,
+    },
+    executeButton: {
+        minHeight: 54,
+        borderRadius: radius.lg,
+        justifyContent: 'center',
+        alignItems: 'center',
+        paddingHorizontal: spacing.lg,
+        marginTop: spacing.xs,
+    },
+    buttonInnerRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: spacing.sm,
+    },
+    executeButtonText: {
+        fontSize: 15,
+        fontWeight: '700',
+    },
+    statusLabel: {
+        fontSize: 12,
+        textAlign: 'center',
     },
     previewModalBackdrop: {
         flex: 1,
-        backgroundColor: 'rgba(6, 8, 12, 0.96)',
     },
     previewModalHeader: {
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'space-between',
-        paddingHorizontal: 16,
-        paddingBottom: 12,
+        paddingHorizontal: spacing.lg,
+        paddingBottom: spacing.md,
     },
     previewModalTitle: {
-        fontSize: 16,
+        fontSize: 15,
         fontWeight: '700',
         color: '#FFFFFF',
     },
     previewModalCloseBtn: {
-        width: 38,
-        height: 38,
-        borderRadius: 19,
-        backgroundColor: '#1E2536',
+        width: 40,
+        height: 40,
+        borderRadius: radius.md,
+        backgroundColor: '#1C1C21',
         justifyContent: 'center',
         alignItems: 'center',
     },
@@ -1749,8 +2210,7 @@ const styles = StyleSheet.create({
         flex: 1,
         justifyContent: 'center',
         alignItems: 'center',
-        padding: 16,
-        position: 'relative',
+        padding: spacing.lg,
     },
     previewModalImage: {
         width: '100%',
@@ -1758,25 +2218,24 @@ const styles = StyleSheet.create({
     },
     previewModalSpinnerBadge: {
         position: 'absolute',
-        bottom: 24,
-        right: 24,
-        backgroundColor: 'rgba(0, 0, 0, 0.6)',
-        padding: 8,
-        borderRadius: 16,
+        bottom: 20,
+        backgroundColor: 'rgba(10, 10, 11, 0.72)',
+        padding: 10,
+        borderRadius: radius.full,
     },
     previewModalFooter: {
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'space-between',
-        paddingHorizontal: 16,
-        paddingTop: 12,
-        gap: 12,
+        paddingHorizontal: spacing.lg,
+        paddingTop: spacing.md,
+        gap: spacing.md,
     },
     previewNavBtn: {
         width: 44,
         height: 44,
-        borderRadius: 22,
-        backgroundColor: '#1E2536',
+        borderRadius: radius.md,
+        backgroundColor: '#1C1C21',
         justifyContent: 'center',
         alignItems: 'center',
     },
@@ -1785,13 +2244,14 @@ const styles = StyleSheet.create({
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'center',
-        gap: 8,
-        height: 44,
-        borderRadius: 12,
+        gap: 6,
+        minHeight: 44,
+        borderRadius: radius.md,
         borderWidth: 1,
+        paddingHorizontal: spacing.md,
     },
     previewToggleSelectText: {
-        fontSize: 14,
+        fontSize: 13,
         fontWeight: '700',
         color: '#FFFFFF',
     },

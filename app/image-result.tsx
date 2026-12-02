@@ -11,15 +11,18 @@ import {
     Image,
     Modal,
     Platform,
+    Pressable,
     ScrollView,
     StyleSheet,
     Text,
-    TouchableOpacity,
     View,
 } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { AppHeader } from '../components/ui/AppHeader';
 import ZoomableImage from '../components/ZoomableImage';
+import { useAppTheme } from '../theme/ThemeContext';
+import { iconSize, radius, spacing } from '../theme/tokens';
 import type { GeneratedImageItem, ImageExportFormat } from '../utils/pdfUtils';
 
 const { StorageAccessFramework } = FileSystem;
@@ -30,11 +33,16 @@ export default function ImageResultScreen() {
     const { t } = useTranslation();
     const router = useRouter();
     const insets = useSafeAreaInsets();
+    const { theme } = useAppTheme();
+
     const params = useLocalSearchParams<{
         images?: string;
         format?: string;
         quality?: string;
+        fromHistory?: string;
     }>();
+
+    const openedFromHistory = params.fromHistory === 'true';
 
     const images: GeneratedImageItem[] = useMemo(() => {
         try {
@@ -51,9 +59,15 @@ export default function ImageResultScreen() {
     const [isSaving, setIsSaving] = useState(false);
 
     const formatBadgeText =
-        format === 'png'
-            ? 'PNG'
-            : `${format.toUpperCase()} ${quality}%`;
+        format === 'png' ? 'PNG' : `${format.toUpperCase()} ${quality}%`;
+
+    const handleBack = () => {
+        if (openedFromHistory) {
+            router.back();
+        } else {
+            router.replace('/');
+        }
+    };
 
     const handleShareSingle = async (item: GeneratedImageItem) => {
         try {
@@ -75,9 +89,8 @@ export default function ImageResultScreen() {
         try {
             if (Platform.OS === 'android') {
                 const permissions = await StorageAccessFramework.requestDirectoryPermissionsAsync();
-                if (!permissions.granted) {
-                    return;
-                }
+                if (!permissions.granted) return;
+
                 setIsSaving(true);
                 const base64 = await FileSystem.readAsStringAsync(item.uri, { encoding: 'base64' });
                 const newUri = await StorageAccessFramework.createFileAsync(
@@ -170,44 +183,53 @@ export default function ImageResultScreen() {
     const activePreviewItem = previewIndex !== null ? images[previewIndex] : null;
 
     return (
-        <View style={styles.container}>
-            {/* Top Header */}
-            <View style={[styles.header, { paddingTop: Math.max(insets.top, 16) }]}>
-                <TouchableOpacity
-                    style={styles.headerBtn}
-                    onPress={() => router.replace('/(tabs)')}
-                    activeOpacity={0.7}
-                >
-                    <Ionicons name="home-outline" size={20} color="#FFFFFF" />
-                </TouchableOpacity>
-                <View style={styles.headerCenter}>
-                    <Ionicons name="checkmark-circle" size={18} color="#00B894" />
-                    <Text style={styles.headerTitle}>{t('imageResultTitle')}</Text>
-                </View>
-                <View style={styles.formatPill}>
-                    <Text style={styles.formatPillText}>{formatBadgeText}</Text>
-                </View>
-            </View>
+        <View style={[styles.container, { backgroundColor: theme.background }]}>
+            <AppHeader
+                title={t('imageResultTitle')}
+                subtitle={t('imagesGeneratedCount', { count: images.length })}
+                onBack={handleBack}
+                backIcon={openedFromHistory ? 'arrow-back' : 'home-outline'}
+                backAccessibilityLabel={openedFromHistory ? t('back') : t('home')}
+                rightSlot={
+                    <View
+                        style={[
+                            styles.formatPill,
+                            {
+                                backgroundColor: theme.accentSoft,
+                                borderColor: theme.accentBorder,
+                            },
+                        ]}
+                    >
+                        <Text style={[styles.formatPillText, { color: theme.accent }]}>
+                            {formatBadgeText}
+                        </Text>
+                    </View>
+                }
+            />
 
-            {/* Summary Banner */}
-            <View style={styles.summaryBanner}>
-                <Text style={styles.summaryText}>
-                    {t('imagesGeneratedCount', { count: images.length })}
-                </Text>
-            </View>
-
-            {/* Image Grid */}
             <ScrollView
                 contentContainerStyle={styles.gridContent}
                 showsVerticalScrollIndicator={false}
             >
                 <View style={styles.grid}>
                     {images.map((item, idx) => (
-                        <View key={`${item.pageNumber}-${idx}`} style={styles.card}>
-                            <TouchableOpacity
-                                style={styles.thumbWrapper}
+                        <View
+                            key={`${item.pageNumber}-${idx}`}
+                            style={[
+                                styles.card,
+                                {
+                                    backgroundColor: theme.surface,
+                                    borderColor: theme.border,
+                                },
+                            ]}
+                        >
+                            <Pressable
+                                style={[
+                                    styles.thumbWrapper,
+                                    { backgroundColor: theme.surfaceElevated },
+                                ]}
                                 onPress={() => setPreviewIndex(idx)}
-                                activeOpacity={0.85}
+                                accessibilityRole="button"
                             >
                                 <Image
                                     source={{ uri: item.uri }}
@@ -220,35 +242,64 @@ export default function ImageResultScreen() {
                                 <View style={styles.zoomBadge}>
                                     <Ionicons name="expand-outline" size={14} color="#FFFFFF" />
                                 </View>
-                            </TouchableOpacity>
+                            </Pressable>
 
                             <View style={styles.cardFooter}>
-                                <Text style={styles.cardFilename} numberOfLines={1}>
+                                <Text
+                                    style={[styles.cardFilename, { color: theme.text }]}
+                                    numberOfLines={1}
+                                >
                                     {item.filename}
                                 </Text>
-                                <Text style={styles.cardDims}>
+                                <Text style={[styles.cardDims, { color: theme.textMuted }]}>
                                     {item.width} x {item.height}
                                 </Text>
                                 <View style={styles.cardActions}>
-                                    <TouchableOpacity
-                                        style={styles.miniBtn}
+                                    <Pressable
+                                        style={({ pressed }) => [
+                                            styles.miniBtn,
+                                            {
+                                                backgroundColor: pressed
+                                                    ? theme.surfacePressed
+                                                    : theme.surfaceElevated,
+                                            },
+                                        ]}
                                         onPress={() => handleSaveSingle(item)}
                                         disabled={isSaving}
+                                        accessibilityRole="button"
                                     >
-                                        <Ionicons name="save-outline" size={14} color="#00B894" />
-                                        <Text style={[styles.miniBtnText, { color: '#00B894' }]}>
+                                        <Ionicons
+                                            name="save-outline"
+                                            size={14}
+                                            color={theme.accent}
+                                        />
+                                        <Text
+                                            style={[styles.miniBtnText, { color: theme.accent }]}
+                                        >
                                             {t('saveImage')}
                                         </Text>
-                                    </TouchableOpacity>
-                                    <TouchableOpacity
-                                        style={styles.miniBtn}
+                                    </Pressable>
+                                    <Pressable
+                                        style={({ pressed }) => [
+                                            styles.miniBtn,
+                                            {
+                                                backgroundColor: pressed
+                                                    ? theme.surfacePressed
+                                                    : theme.surfaceElevated,
+                                            },
+                                        ]}
                                         onPress={() => handleShareSingle(item)}
+                                        accessibilityRole="button"
                                     >
-                                        <Ionicons name="share-outline" size={14} color="#00D9FF" />
-                                        <Text style={[styles.miniBtnText, { color: '#00D9FF' }]}>
+                                        <Ionicons
+                                            name="share-outline"
+                                            size={14}
+                                            color={theme.text}
+                                        />
+                                        <Text style={[styles.miniBtnText, { color: theme.text }]}>
                                             {t('shareImage')}
                                         </Text>
-                                    </TouchableOpacity>
+                                    </Pressable>
                                 </View>
                             </View>
                         </View>
@@ -256,52 +307,100 @@ export default function ImageResultScreen() {
                 </View>
             </ScrollView>
 
-            {/* Bottom Bulk Action Bar */}
-            <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom, 16) }]}>
-                <TouchableOpacity
-                    style={[styles.primaryButton, isSaving && { opacity: 0.6 }]}
+            <View
+                style={[
+                    styles.footer,
+                    {
+                        backgroundColor: theme.surface,
+                        borderTopColor: theme.border,
+                        paddingBottom: Math.max(insets.bottom, spacing.lg),
+                    },
+                ]}
+            >
+                <Pressable
+                    style={({ pressed }) => [
+                        styles.primaryButton,
+                        {
+                            backgroundColor: theme.accent,
+                            opacity: isSaving || pressed ? 0.8 : 1,
+                        },
+                    ]}
                     onPress={handleSaveAll}
                     disabled={isSaving}
-                    activeOpacity={0.85}
+                    accessibilityRole="button"
                 >
                     {isSaving ? (
-                        <ActivityIndicator size="small" color="#FFFFFF" />
+                        <ActivityIndicator size="small" color={theme.accentOnColor} />
                     ) : (
                         <>
-                            <Ionicons name="save-outline" size={20} color="#FFFFFF" />
-                            <Text style={styles.primaryButtonText}>{t('saveAllToDevice')}</Text>
+                            <Ionicons
+                                name="save-outline"
+                                size={iconSize.md}
+                                color={theme.accentOnColor}
+                            />
+                            <Text
+                                style={[styles.primaryButtonText, { color: theme.accentOnColor }]}
+                            >
+                                {t('saveAllToDevice')}
+                            </Text>
                         </>
                     )}
-                </TouchableOpacity>
+                </Pressable>
 
                 <View style={styles.secondaryRow}>
-                    <TouchableOpacity
-                        style={styles.secondaryButton}
+                    <Pressable
+                        style={({ pressed }) => [
+                            styles.secondaryButton,
+                            {
+                                backgroundColor: pressed
+                                    ? theme.surfacePressed
+                                    : theme.surfaceElevated,
+                                borderColor: theme.border,
+                            },
+                        ]}
                         onPress={handleShareAll}
-                        activeOpacity={0.8}
+                        accessibilityRole="button"
                     >
-                        <Ionicons name="share-social-outline" size={18} color="#00D9FF" />
-                        <Text style={styles.secondaryButtonText}>{t('shareAll')}</Text>
-                    </TouchableOpacity>
+                        <Ionicons
+                            name="share-social-outline"
+                            size={18}
+                            color={theme.accent}
+                        />
+                        <Text style={[styles.secondaryButtonText, { color: theme.accent }]}>
+                            {t('shareAll')}
+                        </Text>
+                    </Pressable>
 
-                    <TouchableOpacity
-                        style={styles.ghostButton}
-                        onPress={() => router.replace('/(tabs)')}
-                        activeOpacity={0.8}
+                    <Pressable
+                        style={({ pressed }) => [
+                            styles.secondaryButton,
+                            {
+                                backgroundColor: pressed
+                                    ? theme.surfacePressed
+                                    : theme.surfaceElevated,
+                                borderColor: theme.border,
+                            },
+                        ]}
+                        onPress={handleBack}
+                        accessibilityRole="button"
                     >
-                        <Text style={styles.ghostButtonText}>{t('backToHome')}</Text>
-                    </TouchableOpacity>
+                        <Text style={[styles.secondaryButtonText, { color: theme.textSecondary }]}>
+                            {openedFromHistory ? t('back') : t('backToHome')}
+                        </Text>
+                    </Pressable>
                 </View>
             </View>
 
-            {/* Full-Screen Preview Modal */}
+            {/* Full-Screen Preview Modal (intentionally dark studio backdrop for image clarity) */}
             <Modal
                 visible={activePreviewItem !== null}
                 transparent={true}
                 animationType="fade"
                 onRequestClose={() => setPreviewIndex(null)}
             >
-                <GestureHandlerRootView style={styles.modalBackdrop}>
+                <GestureHandlerRootView
+                    style={[styles.modalBackdrop, { backgroundColor: theme.viewerBackground }]}
+                >
                     <View style={[styles.modalHeader, { paddingTop: Math.max(insets.top, 16) }]}>
                         <View style={{ flex: 1 }}>
                             <Text style={styles.modalTitle} numberOfLines={1}>
@@ -314,12 +413,14 @@ export default function ImageResultScreen() {
                                 </Text>
                             )}
                         </View>
-                        <TouchableOpacity
+                        <Pressable
                             style={styles.modalCloseBtn}
                             onPress={() => setPreviewIndex(null)}
+                            accessibilityRole="button"
+                            accessibilityLabel={t('close')}
                         >
                             <Ionicons name="close" size={22} color="#FFFFFF" />
-                        </TouchableOpacity>
+                        </Pressable>
                     </View>
 
                     <View style={styles.modalImageContainer}>
@@ -332,44 +433,51 @@ export default function ImageResultScreen() {
                         )}
                     </View>
 
-                    <View style={[styles.modalFooter, { paddingBottom: Math.max(insets.bottom, 20) }]}>
-                        <TouchableOpacity
+                    <View
+                        style={[styles.modalFooter, { paddingBottom: Math.max(insets.bottom, 20) }]}
+                    >
+                        <Pressable
                             style={[
                                 styles.modalNavBtn,
                                 (previewIndex === null || previewIndex <= 0) && { opacity: 0.3 },
                             ]}
                             disabled={previewIndex === null || previewIndex <= 0}
                             onPress={() =>
-                                setPreviewIndex(prev => (prev !== null && prev > 0 ? prev - 1 : prev))
+                                setPreviewIndex((prev) =>
+                                    prev !== null && prev > 0 ? prev - 1 : prev
+                                )
                             }
+                            accessibilityRole="button"
                         >
                             <Ionicons name="chevron-back" size={22} color="#FFFFFF" />
-                        </TouchableOpacity>
+                        </Pressable>
 
                         {activePreviewItem && (
                             <View style={styles.modalCenterActions}>
-                                <TouchableOpacity
+                                <Pressable
                                     style={styles.modalActionBtn}
                                     onPress={() => handleSaveSingle(activePreviewItem)}
+                                    accessibilityRole="button"
                                 >
-                                    <Ionicons name="save-outline" size={18} color="#00B894" />
-                                    <Text style={[styles.modalActionText, { color: '#00B894' }]}>
+                                    <Ionicons name="save-outline" size={18} color="#3B82F6" />
+                                    <Text style={[styles.modalActionText, { color: '#FFFFFF' }]}>
                                         {t('saveImage')}
                                     </Text>
-                                </TouchableOpacity>
-                                <TouchableOpacity
+                                </Pressable>
+                                <Pressable
                                     style={styles.modalActionBtn}
                                     onPress={() => handleShareSingle(activePreviewItem)}
+                                    accessibilityRole="button"
                                 >
-                                    <Ionicons name="share-outline" size={18} color="#00D9FF" />
-                                    <Text style={[styles.modalActionText, { color: '#00D9FF' }]}>
+                                    <Ionicons name="share-outline" size={18} color="#FFFFFF" />
+                                    <Text style={[styles.modalActionText, { color: '#FFFFFF' }]}>
                                         {t('shareImage')}
                                     </Text>
-                                </TouchableOpacity>
+                                </Pressable>
                             </View>
                         )}
 
-                        <TouchableOpacity
+                        <Pressable
                             style={[
                                 styles.modalNavBtn,
                                 (previewIndex === null || previewIndex >= images.length - 1) && {
@@ -378,13 +486,14 @@ export default function ImageResultScreen() {
                             ]}
                             disabled={previewIndex === null || previewIndex >= images.length - 1}
                             onPress={() =>
-                                setPreviewIndex(prev =>
+                                setPreviewIndex((prev) =>
                                     prev !== null && prev < images.length - 1 ? prev + 1 : prev
                                 )
                             }
+                            accessibilityRole="button"
                         >
                             <Ionicons name="chevron-forward" size={22} color="#FFFFFF" />
-                        </TouchableOpacity>
+                        </Pressable>
                     </View>
                 </GestureHandlerRootView>
             </Modal>
@@ -395,83 +504,35 @@ export default function ImageResultScreen() {
 const styles = StyleSheet.create({
     container: {
         flex: 1,
-        backgroundColor: '#0E1117',
-    },
-    header: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        paddingHorizontal: 16,
-        paddingBottom: 12,
-        backgroundColor: '#0E1117',
-        borderBottomWidth: 1,
-        borderBottomColor: '#1A1F2C',
-    },
-    headerBtn: {
-        width: 40,
-        height: 40,
-        borderRadius: 20,
-        backgroundColor: '#161B26',
-        justifyContent: 'center',
-        alignItems: 'center',
-    },
-    headerCenter: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: 6,
-    },
-    headerTitle: {
-        fontSize: 16,
-        fontWeight: '700',
-        color: '#FFFFFF',
     },
     formatPill: {
-        backgroundColor: '#00B89425',
         borderWidth: 1,
-        borderColor: '#00B89460',
         paddingHorizontal: 10,
-        paddingVertical: 4,
-        borderRadius: 12,
+        paddingVertical: 5,
+        borderRadius: radius.full,
     },
     formatPillText: {
         fontSize: 11,
         fontWeight: '700',
-        color: '#00B894',
-    },
-    summaryBanner: {
-        paddingHorizontal: 16,
-        paddingVertical: 10,
-        backgroundColor: '#151922',
-        borderBottomWidth: 1,
-        borderBottomColor: '#1F2533',
-    },
-    summaryText: {
-        fontSize: 13,
-        fontWeight: '600',
-        color: '#CBD5E1',
-        textAlign: 'center',
     },
     gridContent: {
-        padding: 16,
-        paddingBottom: 24,
+        padding: spacing.lg,
+        paddingBottom: spacing.xl,
     },
     grid: {
         flexDirection: 'row',
         flexWrap: 'wrap',
-        gap: 12,
+        gap: spacing.md,
     },
     card: {
         width: CARD_WIDTH,
-        backgroundColor: '#151922',
-        borderRadius: 14,
+        borderRadius: radius.lg,
         borderWidth: 1,
-        borderColor: '#232938',
         overflow: 'hidden',
     },
     thumbWrapper: {
         width: '100%',
         height: CARD_WIDTH * 1.25,
-        backgroundColor: '#1E2330',
         position: 'relative',
     },
     thumbImage: {
@@ -482,7 +543,7 @@ const styles = StyleSheet.create({
         position: 'absolute',
         bottom: 6,
         left: 6,
-        backgroundColor: 'rgba(0, 0, 0, 0.72)',
+        backgroundColor: 'rgba(10, 10, 11, 0.78)',
         paddingHorizontal: 7,
         paddingVertical: 2,
         borderRadius: 6,
@@ -499,7 +560,7 @@ const styles = StyleSheet.create({
         width: 26,
         height: 26,
         borderRadius: 13,
-        backgroundColor: 'rgba(0, 0, 0, 0.6)',
+        backgroundColor: 'rgba(10, 10, 11, 0.65)',
         justifyContent: 'center',
         alignItems: 'center',
     },
@@ -510,11 +571,9 @@ const styles = StyleSheet.create({
     cardFilename: {
         fontSize: 12,
         fontWeight: '600',
-        color: '#FFFFFF',
     },
     cardDims: {
         fontSize: 10,
-        color: '#64748B',
     },
     cardActions: {
         flexDirection: 'row',
@@ -527,39 +586,34 @@ const styles = StyleSheet.create({
         alignItems: 'center',
         justifyContent: 'center',
         gap: 4,
-        backgroundColor: '#1E2536',
-        paddingVertical: 6,
-        borderRadius: 8,
+        minHeight: 34,
+        borderRadius: radius.sm,
     },
     miniBtnText: {
         fontSize: 11,
-        fontWeight: '600',
+        fontWeight: '700',
     },
     footer: {
-        paddingHorizontal: 16,
-        paddingTop: 12,
-        backgroundColor: '#12161F',
+        paddingHorizontal: spacing.lg,
+        paddingTop: spacing.md,
         borderTopWidth: 1,
-        borderTopColor: '#232938',
-        gap: 10,
+        gap: spacing.sm,
     },
     primaryButton: {
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'center',
-        gap: 8,
-        backgroundColor: '#00B894',
-        height: 50,
-        borderRadius: 12,
+        gap: spacing.sm,
+        minHeight: 50,
+        borderRadius: radius.md,
     },
     primaryButtonText: {
-        color: '#FFFFFF',
         fontSize: 15,
         fontWeight: '700',
     },
     secondaryRow: {
         flexDirection: 'row',
-        gap: 10,
+        gap: spacing.sm,
     },
     secondaryButton: {
         flex: 1,
@@ -567,40 +621,23 @@ const styles = StyleSheet.create({
         alignItems: 'center',
         justifyContent: 'center',
         gap: 6,
-        backgroundColor: '#162338',
         borderWidth: 1,
-        borderColor: '#00D9FF40',
-        height: 44,
-        borderRadius: 10,
+        minHeight: 44,
+        borderRadius: radius.md,
     },
     secondaryButtonText: {
-        color: '#00D9FF',
-        fontSize: 14,
-        fontWeight: '600',
-    },
-    ghostButton: {
-        flex: 1,
-        alignItems: 'center',
-        justifyContent: 'center',
-        backgroundColor: '#1B2130',
-        height: 44,
-        borderRadius: 10,
-    },
-    ghostButtonText: {
-        color: '#CBD5E1',
         fontSize: 14,
         fontWeight: '600',
     },
     modalBackdrop: {
         flex: 1,
-        backgroundColor: 'rgba(6, 8, 12, 0.96)',
     },
     modalHeader: {
         flexDirection: 'row',
         alignItems: 'center',
-        paddingHorizontal: 16,
-        paddingBottom: 12,
-        gap: 12,
+        paddingHorizontal: spacing.lg,
+        paddingBottom: spacing.md,
+        gap: spacing.md,
     },
     modalTitle: {
         fontSize: 15,
@@ -609,14 +646,14 @@ const styles = StyleSheet.create({
     },
     modalSubtitle: {
         fontSize: 12,
-        color: '#94A3B8',
+        color: '#A1A1AA',
         marginTop: 2,
     },
     modalCloseBtn: {
-        width: 38,
-        height: 38,
-        borderRadius: 19,
-        backgroundColor: '#1E2536',
+        width: 40,
+        height: 40,
+        borderRadius: radius.md,
+        backgroundColor: '#1C1C21',
         justifyContent: 'center',
         alignItems: 'center',
     },
@@ -626,39 +663,35 @@ const styles = StyleSheet.create({
         alignItems: 'center',
         overflow: 'hidden',
     },
-    modalImage: {
-        width: '100%',
-        height: '100%',
-    },
     modalFooter: {
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'space-between',
-        paddingHorizontal: 16,
-        paddingTop: 12,
+        paddingHorizontal: spacing.lg,
+        paddingTop: spacing.md,
     },
     modalNavBtn: {
         width: 44,
         height: 44,
-        borderRadius: 22,
-        backgroundColor: '#1E2536',
+        borderRadius: radius.md,
+        backgroundColor: '#1C1C21',
         justifyContent: 'center',
         alignItems: 'center',
     },
     modalCenterActions: {
         flexDirection: 'row',
-        gap: 10,
+        gap: spacing.sm,
     },
     modalActionBtn: {
         flexDirection: 'row',
         alignItems: 'center',
         gap: 6,
-        backgroundColor: '#151922',
+        backgroundColor: '#1C1C21',
         borderWidth: 1,
-        borderColor: '#232938',
+        borderColor: '#26262C',
         paddingHorizontal: 16,
         paddingVertical: 10,
-        borderRadius: 10,
+        borderRadius: radius.md,
     },
     modalActionText: {
         fontSize: 13,

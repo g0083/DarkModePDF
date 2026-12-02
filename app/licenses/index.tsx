@@ -1,33 +1,78 @@
-import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
+import React from 'react';
 import { useTranslation } from 'react-i18next';
-import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { AppHeader } from '../../components/ui/AppHeader';
+import { useAppTheme } from '../../theme/ThemeContext';
+import { radius, spacing } from '../../theme/tokens';
 import { licenses, mitLicenseText } from '../../utils/licenses';
 
 export default function LicensesScreen() {
     const { t } = useTranslation();
     const router = useRouter();
+    const insets = useSafeAreaInsets();
+    const { theme } = useAppTheme();
 
     return (
-        <View style={styles.container}>
-            <View style={styles.header}>
-                <TouchableOpacity onPress={() => router.back()} style={styles.backButton}>
-                    <Ionicons name="arrow-back" size={24} color="#FFFFFF" />
-                </TouchableOpacity>
-                <Text style={styles.headerTitle}>{t('licenses')}</Text>
-            </View>
+        <View style={[styles.container, { backgroundColor: theme.background }]}>
+            <AppHeader
+                title={t('licenses')}
+                onBack={() => router.back()}
+                backAccessibilityLabel={t('back')}
+            />
 
-            <ScrollView style={styles.content}>
-                <Text style={styles.intro}>{t('licensesIntro')}</Text>
+            <ScrollView
+                style={styles.scroll}
+                contentContainerStyle={[
+                    styles.content,
+                    { paddingBottom: Math.max(insets.bottom, spacing.xl) + spacing.lg },
+                ]}
+                showsVerticalScrollIndicator={false}
+            >
+                <Text style={[styles.intro, { color: theme.textSecondary }]}>
+                    {t('licensesIntro')}
+                </Text>
 
                 {licenses.map((license, index) => (
-                    <View key={index} style={styles.licenseCard}>
-                        <Text style={styles.libName}>{license.name}</Text>
-                        <Text style={styles.libVersion}>v{license.version}</Text>
-                        <Text style={styles.copyright}>{license.copyright}</Text>
-                        <Text style={styles.licenseType}>{license.license} License</Text>
-                        <View style={styles.divider} />
-                        <Text style={styles.licenseText}>{mitLicenseText}</Text>
+                    <View
+                        key={`${license.name}-${index}`}
+                        style={[
+                            styles.licenseCard,
+                            {
+                                backgroundColor: theme.surface,
+                                borderColor: theme.border,
+                            },
+                        ]}
+                    >
+                        <View style={styles.cardHeader}>
+                            <Text style={[styles.libName, { color: theme.text }]}>
+                                {license.name}
+                            </Text>
+                            <View
+                                style={[
+                                    styles.licensePill,
+                                    {
+                                        backgroundColor: theme.accentSoft,
+                                        borderColor: theme.accentBorder,
+                                    },
+                                ]}
+                            >
+                                <Text style={[styles.licenseType, { color: theme.accent }]}>
+                                    {license.license}
+                                </Text>
+                            </View>
+                        </View>
+                        <Text style={[styles.libVersion, { color: theme.textMuted }]}>
+                            v{license.version}
+                        </Text>
+                        <Text style={[styles.copyright, { color: theme.textSecondary }]}>
+                            {license.copyright}
+                        </Text>
+                        <View style={[styles.divider, { backgroundColor: theme.border }]} />
+                        <Text style={[styles.licenseText, { color: theme.textMuted }]}>
+                            {mitLicenseText}
+                        </Text>
                     </View>
                 ))}
             </ScrollView>
@@ -38,71 +83,59 @@ export default function LicensesScreen() {
 const styles = StyleSheet.create({
     container: {
         flex: 1,
-        backgroundColor: '#121212',
     },
-    header: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        padding: 20,
-        backgroundColor: '#1E1E1E',
-        borderBottomWidth: 1,
-        borderBottomColor: '#333',
-    },
-    backButton: {
-        padding: 5,
-        marginRight: 10,
-    },
-    headerTitle: {
-        fontSize: 20,
-        fontWeight: 'bold',
-        color: '#FFFFFF',
+    scroll: {
+        flex: 1,
     },
     content: {
-        flex: 1,
-        padding: 15,
+        padding: spacing.lg,
+        gap: spacing.md,
     },
     intro: {
-        color: '#E0E0E0',
-        marginBottom: 20,
-        fontSize: 14,
+        fontSize: 13,
+        lineHeight: 19,
+        marginBottom: spacing.xs,
     },
     licenseCard: {
-        backgroundColor: '#1E1E1E',
-        borderRadius: 8,
-        padding: 15,
-        marginBottom: 15,
+        borderRadius: radius.lg,
+        padding: spacing.lg,
         borderWidth: 1,
-        borderColor: '#333',
+    },
+    cardHeader: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: spacing.sm,
+        marginBottom: 4,
     },
     libName: {
-        fontSize: 18,
-        fontWeight: 'bold',
-        color: '#FFFFFF',
-        marginBottom: 2,
+        fontSize: 16,
+        fontWeight: '700',
+        flex: 1,
+    },
+    licensePill: {
+        paddingHorizontal: 8,
+        paddingVertical: 3,
+        borderRadius: radius.sm,
+        borderWidth: 1,
+    },
+    licenseType: {
+        fontSize: 11,
+        fontWeight: '700',
     },
     libVersion: {
         fontSize: 12,
-        color: '#888',
-        marginBottom: 5,
+        marginBottom: 4,
     },
     copyright: {
         fontSize: 12,
-        color: '#B0B0B0',
-        marginBottom: 5,
-    },
-    licenseType: {
-        fontSize: 12,
-        color: '#4CAF50',
-        fontWeight: 'bold',
     },
     divider: {
         height: 1,
-        backgroundColor: '#333',
-        marginVertical: 10,
+        marginVertical: spacing.md,
     },
     licenseText: {
-        fontSize: 10,
-        color: '#888',
-        lineHeight: 14,
+        fontSize: 11,
+        lineHeight: 15,
     },
 });

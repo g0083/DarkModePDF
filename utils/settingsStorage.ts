@@ -1,4 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import type { GeneratedImageItem, ImageExportFormat } from './pdfUtils';
 
 export const KEYS = {
     DEFAULT_MODE: 'settings_default_mode',
@@ -6,10 +7,20 @@ export const KEYS = {
     DPI: 'settings_raster_dpi',
     HISTORY: 'settings_history',
     AD_FREE: 'settings_ad_free',
+    THEME_PREFERENCE: 'settings_theme_preference',
 };
 
 export type ConversionMode = 'standard' | 'smart' | 'raster';
 export type RasterDPI = '150' | '300' | '600';
+export type ThemePreference = 'system' | 'light' | 'dark';
+export type HistoryToolType =
+    | 'darkmode'
+    | 'pdf2image'
+    | 'unlock'
+    | 'protect'
+    | 'merge'
+    | 'split'
+    | 'rotate';
 
 export interface HistoryItem {
     id: string;
@@ -18,9 +29,26 @@ export interface HistoryItem {
     mode: ConversionMode;
     path: string;
     size?: number;
+    tool?: HistoryToolType;
+    fileType?: 'pdf' | 'image';
+    images?: GeneratedImageItem[];
+    format?: ImageExportFormat;
+    quality?: number;
 }
 
 export const SettingsStorage = {
+    // Theme Preference
+    getThemePreference: async (): Promise<ThemePreference> => {
+        const pref = await AsyncStorage.getItem(KEYS.THEME_PREFERENCE);
+        if (pref === 'light' || pref === 'dark' || pref === 'system') {
+            return pref;
+        }
+        return 'system';
+    },
+    setThemePreference: async (pref: ThemePreference) => {
+        await AsyncStorage.setItem(KEYS.THEME_PREFERENCE, pref);
+    },
+
     // Default Mode
     getDefaultMode: async (): Promise<ConversionMode> => {
         const mode = await AsyncStorage.getItem(KEYS.DEFAULT_MODE);
@@ -40,7 +68,7 @@ export const SettingsStorage = {
 
     // Raster DPI
     getRasterDPI: async (): Promise<RasterDPI> => {
-        return (await AsyncStorage.getItem(KEYS.DPI) as RasterDPI) || '300';
+        return ((await AsyncStorage.getItem(KEYS.DPI)) as RasterDPI) || '300';
     },
     setRasterDPI: async (dpi: RasterDPI) => {
         await AsyncStorage.setItem(KEYS.DPI, dpi);
@@ -49,13 +77,27 @@ export const SettingsStorage = {
     // History
     getHistory: async (): Promise<HistoryItem[]> => {
         const json = await AsyncStorage.getItem(KEYS.HISTORY);
-        return json ? JSON.parse(json) : [];
+        if (!json) return [];
+        try {
+            const parsed = JSON.parse(json);
+            return Array.isArray(parsed) ? parsed : [];
+        } catch {
+            return [];
+        }
     },
     addToHistory: async (item: Omit<HistoryItem, 'id'>) => {
         const history = await SettingsStorage.getHistory();
-        const newItem: HistoryItem = { ...item, id: Date.now().toString() };
-        const newHistory = [newItem, ...history].slice(0, 50); // Keep last 50 items
+        const newItem: HistoryItem = {
+            ...item,
+            id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        };
+        const newHistory = [newItem, ...history].slice(0, 50);
         await AsyncStorage.setItem(KEYS.HISTORY, JSON.stringify(newHistory));
+    },
+    removeHistoryItem: async (id: string) => {
+        const history = await SettingsStorage.getHistory();
+        const updated = history.filter((item) => item.id !== id);
+        await AsyncStorage.setItem(KEYS.HISTORY, JSON.stringify(updated));
     },
     clearHistory: async () => {
         await AsyncStorage.removeItem(KEYS.HISTORY);
@@ -68,5 +110,5 @@ export const SettingsStorage = {
     },
     setAdFreeStatus: async (enabled: boolean) => {
         await AsyncStorage.setItem(KEYS.AD_FREE, enabled ? 'true' : 'false');
-    }
+    },
 };

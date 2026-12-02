@@ -1,21 +1,49 @@
-import { View, Text, StyleSheet, TouchableOpacity, ScrollView, Alert } from 'react-native';
-import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import * as Sharing from 'expo-sharing';
 import * as FileSystem from 'expo-file-system/legacy';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import * as Sharing from 'expo-sharing';
+import React, { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
+import {
+    Alert,
+    Pressable,
+    ScrollView,
+    StyleSheet,
+    Text,
+    View,
+} from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { AppHeader } from '../components/ui/AppHeader';
+import { useAppTheme } from '../theme/ThemeContext';
+import { iconSize, radius, spacing } from '../theme/tokens';
+
+interface BatchResultItem {
+    filename: string;
+    uri: string;
+    success: boolean;
+    error?: string;
+}
 
 export default function BatchResultScreen() {
     const { t } = useTranslation();
     const router = useRouter();
+    const insets = useSafeAreaInsets();
+    const { theme } = useAppTheme();
     const params = useLocalSearchParams();
 
-    const results: { filename: string, uri: string, success: boolean }[] = JSON.parse(params.results as string);
-    const successCount = parseInt(params.successCount as string);
-    const failedCount = parseInt(params.failedCount as string);
+    const results: BatchResultItem[] = useMemo(() => {
+        try {
+            return params.results ? JSON.parse(params.results as string) : [];
+        } catch {
+            return [];
+        }
+    }, [params.results]);
+
+    const successCount = parseInt((params.successCount as string) || '0', 10);
+    const failedCount = parseInt((params.failedCount as string) || '0', 10);
 
     const handleShareAll = async () => {
-        const successfulFiles = results.filter(r => r.success);
+        const successfulFiles = results.filter((r) => r.success);
         if (successfulFiles.length === 0) {
             Alert.alert(t('error'), t('noFilesToShare'));
             return;
@@ -27,19 +55,11 @@ export default function BatchResultScreen() {
                 return;
             }
 
-            // Share first file (Android limitation: can't share multiple files directly with expo-sharing)
-            // For multiple files, we would need to use a different approach
-            if (successfulFiles.length === 1) {
-                await Sharing.shareAsync(successfulFiles[0].uri, {
-                    dialogTitle: t('shareTitle')
+            for (const file of successfulFiles) {
+                await Sharing.shareAsync(file.uri, {
+                    mimeType: 'application/pdf',
+                    dialogTitle: `${t('shareTitle')} ${file.filename}`,
                 });
-            } else {
-                // Share one by one
-                for (const file of successfulFiles) {
-                    await Sharing.shareAsync(file.uri, {
-                        dialogTitle: `${t('shareTitle')} ${file.filename}`
-                    });
-                }
             }
         } catch (error) {
             console.error('Share error:', error);
@@ -51,7 +71,8 @@ export default function BatchResultScreen() {
         try {
             if (await Sharing.isAvailableAsync()) {
                 await Sharing.shareAsync(uri, {
-                    dialogTitle: `${t('shareTitle')} ${filename}`
+                    mimeType: 'application/pdf',
+                    dialogTitle: `${t('shareTitle')} ${filename}`,
                 });
             } else {
                 Alert.alert(t('error'), t('sharingNotAvailable'));
@@ -62,16 +83,23 @@ export default function BatchResultScreen() {
         }
     };
 
+    const handlePreviewFile = (uri: string, filename: string) => {
+        router.push({
+            pathname: '/result' as any,
+            params: { uri, filename, fromHistory: 'true' },
+        });
+    };
+
     const handleSaveAllToDevice = async () => {
-        const successfulFiles = results.filter(r => r.success);
+        const successfulFiles = results.filter((r) => r.success);
         if (successfulFiles.length === 0) {
             Alert.alert(t('error'), t('noFilesToSave'));
             return;
         }
 
         try {
-            // Request storage permission using StorageAccessFramework
-            const permissions = await FileSystem.StorageAccessFramework.requestDirectoryPermissionsAsync();
+            const permissions =
+                await FileSystem.StorageAccessFramework.requestDirectoryPermissionsAsync();
 
             if (!permissions.granted) {
                 Alert.alert(t('error'), t('permissionDenied'));
@@ -85,14 +113,13 @@ export default function BatchResultScreen() {
                         encoding: 'base64',
                     });
 
-                    await FileSystem.StorageAccessFramework.createFileAsync(
+                    const newUri = await FileSystem.StorageAccessFramework.createFileAsync(
                         permissions.directoryUri,
                         file.filename,
                         'application/pdf'
-                    ).then(async (uri) => {
-                        await FileSystem.writeAsStringAsync(uri, fileContent, {
-                            encoding: 'base64',
-                        });
+                    );
+                    await FileSystem.writeAsStringAsync(newUri, fileContent, {
+                        encoding: 'base64',
                     });
 
                     savedCount++;
@@ -101,10 +128,7 @@ export default function BatchResultScreen() {
                 }
             }
 
-            Alert.alert(
-                t('success'),
-                t('filesSavedCount', { count: savedCount })
-            );
+            Alert.alert(t('success'), t('filesSavedCount', { count: savedCount }));
         } catch (error) {
             console.error('Save error:', error);
             Alert.alert(t('error'), t('failedToSave'));
@@ -112,70 +136,192 @@ export default function BatchResultScreen() {
     };
 
     return (
-        <View style={styles.container}>
-            <View style={styles.header}>
-                <Text style={styles.title}>{t('batchComplete')}</Text>
-                <View style={styles.stats}>
-                    <View style={styles.statItem}>
-                        <Ionicons name="checkmark-circle" size={24} color="#4CAF50" />
-                        <Text style={styles.statText}>{t('successCount', { count: successCount })}</Text>
-                    </View>
-                    {failedCount > 0 && (
-                        <View style={styles.statItem}>
-                            <Ionicons name="close-circle" size={24} color="#F44336" />
-                            <Text style={styles.statText}>{t('failedCount', { count: failedCount })}</Text>
-                        </View>
-                    )}
+        <View style={[styles.container, { backgroundColor: theme.background }]}>
+            <AppHeader
+                title={t('batchComplete')}
+                onBack={() => router.replace('/')}
+                backIcon="home-outline"
+                backAccessibilityLabel={t('home')}
+            />
+
+            {/* Bento Summary Stats */}
+            <View style={styles.statsRow}>
+                <View
+                    style={[
+                        styles.statCard,
+                        {
+                            backgroundColor: theme.successSoft,
+                            borderColor: theme.successBorder,
+                        },
+                    ]}
+                >
+                    <Ionicons name="checkmark-circle" size={iconSize.md} color={theme.success} />
+                    <Text style={[styles.statText, { color: theme.success }]}>
+                        {t('successCount', { count: successCount })}
+                    </Text>
                 </View>
+
+                {failedCount > 0 && (
+                    <View
+                        style={[
+                            styles.statCard,
+                            {
+                                backgroundColor: theme.dangerSoft,
+                                borderColor: theme.dangerBorder,
+                            },
+                        ]}
+                    >
+                        <Ionicons name="close-circle" size={iconSize.md} color={theme.danger} />
+                        <Text style={[styles.statText, { color: theme.danger }]}>
+                            {t('failedCount', { count: failedCount })}
+                        </Text>
+                    </View>
+                )}
             </View>
 
-            <ScrollView style={styles.filesList}>
+            <ScrollView
+                style={styles.filesList}
+                contentContainerStyle={styles.filesListContent}
+                showsVerticalScrollIndicator={false}
+            >
                 {results.map((result, index) => (
-                    <View key={index} style={[
-                        styles.fileItem,
-                        !result.success && styles.fileItemError
-                    ]}>
-                        <View style={styles.fileItemContent}>
+                    <View
+                        key={`${result.filename}-${index}`}
+                        style={[
+                            styles.fileCard,
+                            {
+                                backgroundColor: result.success ? theme.surface : theme.dangerSoft,
+                                borderColor: result.success ? theme.border : theme.dangerBorder,
+                            },
+                        ]}
+                    >
+                        <Pressable
+                            style={({ pressed }) => [
+                                styles.fileMain,
+                                { opacity: result.success && pressed ? 0.7 : 1 },
+                            ]}
+                            disabled={!result.success}
+                            onPress={() => handlePreviewFile(result.uri, result.filename)}
+                            accessibilityRole="button"
+                        >
                             <Ionicons
                                 name={result.success ? 'checkmark-circle' : 'close-circle'}
-                                size={24}
-                                color={result.success ? '#4CAF50' : '#F44336'}
+                                size={iconSize.md}
+                                color={result.success ? theme.success : theme.danger}
                             />
-                            <Text style={styles.fileName} numberOfLines={2}>{result.filename}</Text>
-                        </View>
+                            <View style={styles.fileTextCol}>
+                                <Text
+                                    style={[styles.fileName, { color: theme.text }]}
+                                    numberOfLines={2}
+                                >
+                                    {result.filename}
+                                </Text>
+                                {result.success && (
+                                    <Text style={[styles.tapHint, { color: theme.textMuted }]}>
+                                        {t('tapToPreview')}
+                                    </Text>
+                                )}
+                            </View>
+                        </Pressable>
+
                         {result.success && (
-                            <TouchableOpacity
-                                style={styles.shareButton}
+                            <Pressable
                                 onPress={() => handleShareFile(result.uri, result.filename)}
+                                accessibilityRole="button"
+                                accessibilityLabel={`${t('reshare')} ${result.filename}`}
+                                hitSlop={6}
+                                style={({ pressed }) => [
+                                    styles.shareIconBtn,
+                                    {
+                                        backgroundColor: pressed
+                                            ? theme.surfacePressed
+                                            : theme.surfaceElevated,
+                                    },
+                                ]}
                             >
-                                <Ionicons name="share-outline" size={20} color="#007AFF" />
-                            </TouchableOpacity>
+                                <Ionicons
+                                    name="share-outline"
+                                    size={18}
+                                    color={theme.accent}
+                                />
+                            </Pressable>
                         )}
                     </View>
                 ))}
             </ScrollView>
 
-            <View style={styles.actions}>
+            <View
+                style={[
+                    styles.actions,
+                    {
+                        backgroundColor: theme.surface,
+                        borderTopColor: theme.border,
+                        paddingBottom: Math.max(insets.bottom, spacing.lg),
+                    },
+                ]}
+            >
                 {successCount > 0 && (
-                    <>
-                        <TouchableOpacity style={styles.primaryButton} onPress={handleShareAll}>
-                            <Ionicons name="share-social-outline" size={20} color="white" />
-                            <Text style={styles.primaryButtonText}>{t('shareAll')}</Text>
-                        </TouchableOpacity>
+                    <View style={styles.actionRow}>
+                        <Pressable
+                            onPress={handleSaveAllToDevice}
+                            accessibilityRole="button"
+                            style={({ pressed }) => [
+                                styles.primaryButton,
+                                {
+                                    backgroundColor: theme.accent,
+                                    opacity: pressed ? 0.85 : 1,
+                                },
+                            ]}
+                        >
+                            <Ionicons
+                                name="save-outline"
+                                size={iconSize.md}
+                                color={theme.accentOnColor}
+                            />
+                            <Text
+                                style={[styles.primaryButtonText, { color: theme.accentOnColor }]}
+                            >
+                                {t('saveAllToDevice')}
+                            </Text>
+                        </Pressable>
 
-                        <TouchableOpacity style={styles.secondaryButton} onPress={handleSaveAllToDevice}>
-                            <Ionicons name="save-outline" size={20} color="#007AFF" />
-                            <Text style={styles.secondaryButtonText}>{t('saveAllToDevice')}</Text>
-                        </TouchableOpacity>
-                    </>
+                        <Pressable
+                            onPress={handleShareAll}
+                            accessibilityRole="button"
+                            style={({ pressed }) => [
+                                styles.secondaryButton,
+                                {
+                                    backgroundColor: pressed
+                                        ? theme.surfacePressed
+                                        : theme.surfaceElevated,
+                                    borderColor: theme.border,
+                                },
+                            ]}
+                        >
+                            <Ionicons
+                                name="share-social-outline"
+                                size={iconSize.md}
+                                color={theme.text}
+                            />
+                            <Text style={[styles.secondaryButtonText, { color: theme.text }]}>
+                                {t('shareAll')}
+                            </Text>
+                        </Pressable>
+                    </View>
                 )}
 
-                <TouchableOpacity
-                    style={styles.backButton}
+                <Pressable
                     onPress={() => router.back()}
+                    accessibilityRole="button"
+                    style={({ pressed }) => [
+                        styles.ghostButton,
+                        { opacity: pressed ? 0.65 : 1 },
+                    ]}
                 >
-                    <Text style={styles.backButtonText}>{t('convertMore')}</Text>
-                </TouchableOpacity>
+                    <Text style={[styles.ghostButtonText, { color: theme.textSecondary }]}>
+                        {t('convertMore')}
+                    </Text>
+                </Pressable>
             </View>
         </View>
     );
@@ -184,116 +330,114 @@ export default function BatchResultScreen() {
 const styles = StyleSheet.create({
     container: {
         flex: 1,
-        backgroundColor: '#121212', // Dark background
     },
-    header: {
-        padding: 20,
-        borderBottomWidth: 1,
-        borderBottomColor: '#2C2C2C',
-    },
-    title: {
-        fontSize: 22,
-        fontWeight: 'bold',
-        color: '#FFFFFF', // White text
-        marginBottom: 15,
-        textAlign: 'center',
-    },
-    stats: {
+    statsRow: {
         flexDirection: 'row',
-        justifyContent: 'center',
-        gap: 20,
+        paddingHorizontal: spacing.lg,
+        paddingTop: spacing.lg,
+        gap: spacing.sm,
     },
-    statItem: {
+    statCard: {
+        flex: 1,
         flexDirection: 'row',
         alignItems: 'center',
-        gap: 8,
+        justifyContent: 'center',
+        gap: spacing.sm,
+        paddingVertical: spacing.md,
+        paddingHorizontal: spacing.md,
+        borderRadius: radius.md,
+        borderWidth: 1,
     },
     statText: {
-        fontSize: 16,
-        fontWeight: '600',
-        color: '#B0B0B0', // Light gray
+        fontSize: 14,
+        fontWeight: '700',
     },
     filesList: {
         flex: 1,
-        padding: 15,
     },
-    fileItem: {
+    filesListContent: {
+        padding: spacing.lg,
+        gap: spacing.sm,
+    },
+    fileCard: {
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'space-between',
-        padding: 15,
-        backgroundColor: '#1E1E1E', // Dark card
-        borderRadius: 10,
-        marginBottom: 10,
+        padding: spacing.md,
+        borderRadius: radius.lg,
         borderWidth: 1,
-        borderColor: '#2C2C2C',
+        gap: spacing.sm,
     },
-    fileItemError: {
-        backgroundColor: '#3C1E1E', // Dark red tint
-        borderColor: '#6C2C2C',
-    },
-    fileItemContent: {
+    fileMain: {
+        flex: 1,
         flexDirection: 'row',
         alignItems: 'center',
+        gap: spacing.md,
+    },
+    fileTextCol: {
         flex: 1,
-        marginRight: 10,
     },
     fileName: {
         fontSize: 14,
-        color: '#E0E0E0', // Light text
-        marginLeft: 12,
-        flex: 1,
+        fontWeight: '600',
     },
-    shareButton: {
-        padding: 8,
+    tapHint: {
+        fontSize: 11,
+        marginTop: 2,
+    },
+    shareIconBtn: {
+        width: 40,
+        height: 40,
+        borderRadius: radius.md,
+        justifyContent: 'center',
+        alignItems: 'center',
     },
     actions: {
-        padding: 20,
+        paddingHorizontal: spacing.lg,
+        paddingTop: spacing.md,
         borderTopWidth: 1,
-        borderTopColor: '#2C2C2C',
-        gap: 12,
+        gap: spacing.sm,
+    },
+    actionRow: {
+        flexDirection: 'row',
+        gap: spacing.sm,
     },
     primaryButton: {
-        flexDirection: 'row',
-        backgroundColor: '#007AFF',
-        paddingVertical: 15,
-        borderRadius: 12,
+        flex: 1,
+        minHeight: 50,
+        borderRadius: radius.md,
         alignItems: 'center',
         justifyContent: 'center',
-        gap: 8,
-        shadowColor: '#000',
-        shadowOffset: { width: 0, height: 2 },
-        shadowOpacity: 0.3,
-        shadowRadius: 4,
-        elevation: 4,
+        flexDirection: 'row',
+        gap: spacing.sm,
+        paddingHorizontal: spacing.sm,
     },
     primaryButtonText: {
-        color: 'white',
-        fontSize: 16,
-        fontWeight: 'bold',
+        fontSize: 14,
+        fontWeight: '700',
     },
     secondaryButton: {
-        flexDirection: 'row',
-        backgroundColor: '#2C2C2C', // Dark secondary button
-        paddingVertical: 15,
-        borderRadius: 12,
+        flex: 1,
+        minHeight: 50,
+        borderRadius: radius.md,
+        borderWidth: 1,
         alignItems: 'center',
         justifyContent: 'center',
-        gap: 8,
-        borderWidth: 2,
-        borderColor: '#007AFF',
+        flexDirection: 'row',
+        gap: spacing.sm,
+        paddingHorizontal: spacing.sm,
     },
     secondaryButtonText: {
-        color: '#007AFF',
-        fontSize: 16,
-        fontWeight: 'bold',
+        fontSize: 14,
+        fontWeight: '700',
     },
-    backButton: {
-        paddingVertical: 12,
+    ghostButton: {
+        minHeight: 40,
         alignItems: 'center',
+        justifyContent: 'center',
     },
-    backButtonText: {
-        color: '#909090', // Medium gray
-        fontSize: 16,
+    ghostButtonText: {
+        fontSize: 14,
+        fontWeight: '600',
     },
 });
