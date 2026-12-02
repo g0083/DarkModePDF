@@ -70,7 +70,8 @@
           },
           "ios": {}
         }
-      ]
+      ],
+      "./plugins/withPdfPageRenderer"
     ],
     "experiments": {
       "typedRoutes": true,

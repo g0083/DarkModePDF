@@ -4,6 +4,8 @@ import { degrees, PDFDict, PDFDocument, PDFName, rgb } from 'pdf-lib';
 import { fullDecryptPDF } from './customPdfDecrypt';
 import { encryptPDF } from '@pdfsmaller/pdf-encrypt';
 
+import { manipulateAsync, SaveFormat } from 'expo-image-manipulator';
+import { NativeModules } from 'react-native';
 import PdfThumbnail from 'react-native-pdf-thumbnail';
 
 // Types for robust error handling
@@ -959,6 +961,177 @@ export const rotatePdf = async (
             success: false,
             error: (error as Error).message || 'Failed to rotate PDF',
             errorType: 'unknown'
+        };
+    }
+};
+
+// ==========================================
+// PDF to Image Export
+// ==========================================
+
+export type ImageExportFormat = 'jpeg' | 'png' | 'webp';
+export type ImageExportDpi = 100 | 150 | 200 | 300;
+
+interface NativePdfPageRenderer {
+    renderPage: (
+        filePath: string,
+        page: number,
+        dpi: number,
+        format: ImageExportFormat,
+        quality: number
+    ) => Promise<{ uri: string; width: number; height: number }>;
+}
+
+export type GeneratedImageItem = {
+    pageNumber: number;
+    uri: string;
+    filename: string;
+    mimeType: string;
+    width: number;
+    height: number;
+    format: ImageExportFormat;
+};
+
+export type PDFToImagesResult = {
+    success: boolean;
+    images?: GeneratedImageItem[];
+    error?: string;
+    errorType?: 'encrypted' | 'corrupted' | 'memory' | 'unknown';
+};
+
+const FORMAT_META: Record<
+    ImageExportFormat,
+    { ext: string; mimeType: string; saveFormat: SaveFormat }
+> = {
+    jpeg: { ext: 'jpg', mimeType: 'image/jpeg', saveFormat: SaveFormat.JPEG },
+    png: { ext: 'png', mimeType: 'image/png', saveFormat: SaveFormat.PNG },
+    webp: { ext: 'webp', mimeType: 'image/webp', saveFormat: SaveFormat.WEBP },
+};
+
+/**
+ * Convert selected PDF pages to standalone image files (JPEG / PNG / WebP)
+ * without color inversion.
+ *
+ * @param uri Source PDF URI
+ * @param pageNumbers 1-indexed page numbers to convert
+ * @param format Output image format ('jpeg' | 'png' | 'webp')
+ * @param quality Quality percentage (10-100); ignored for lossless PNG
+ * @param baseFilename Base prefix for output filenames
+ * @param onProgress Optional progress callback (current, total)
+ */
+export const convertPdfToImages = async (
+    uri: string,
+    pageNumbers: number[],
+    format: ImageExportFormat,
+    quality: number,
+    baseFilename: string,
+    onProgress?: ProgressCallback,
+    dpi: number = 200
+): Promise<PDFToImagesResult> => {
+    try {
+        if (!pageNumbers || pageNumbers.length === 0) {
+            return {
+                success: false,
+                error: 'No pages selected for image conversion.',
+            };
+        }
+
+        const clampedQuality = Math.min(100, Math.max(10, Math.round(quality)));
+        const meta = FORMAT_META[format] || FORMAT_META.jpeg;
+        const cleanBase =
+            baseFilename
+                .replace(/\.(pdf|jpe?g|png|webp)$/i, '')
+                .replace(/[^a-zA-Z0-9_.-]/g, '_') || 'page';
+
+        const outputDir = `${FileSystem.documentDirectory}pdf_images_${Date.now()}/`;
+        await FileSystem.makeDirectoryAsync(outputDir, { intermediates: true });
+
+        const sortedPages = Array.from(new Set(pageNumbers)).sort((a, b) => a - b);
+        const images: GeneratedImageItem[] = [];
+
+        console.log(
+            `[PdfToImages] Converting ${sortedPages.length} page(s) to ${format.toUpperCase()} (quality: ${clampedQuality}%)`
+        );
+
+        for (let i = 0; i < sortedPages.length; i++) {
+            const pageNum = sortedPages[i];
+            if (onProgress) {
+                onProgress(i + 1, sortedPages.length);
+            }
+
+            const filename = `${cleanBase}_p${pageNum}.${meta.ext}`;
+            const finalUri = `${outputDir}${filename}`;
+
+            let width = 0;
+            let height = 0;
+
+            const nativeRenderer = NativeModules.PdfPageRenderer as NativePdfPageRenderer | undefined;
+            const clampedDpi = Math.min(600, Math.max(72, Math.round(dpi)));
+
+            if (nativeRenderer?.renderPage) {
+                // High-resolution direct native render at requested DPI and format (no double-JPEG loss)
+                const rendered = await nativeRenderer.renderPage(
+                    uri,
+                    pageNum - 1,
+                    clampedDpi,
+                    format,
+                    clampedQuality
+                );
+                width = rendered.width;
+                height = rendered.height;
+                await FileSystem.copyAsync({ from: rendered.uri, to: finalUri });
+                FileSystem.deleteAsync(rendered.uri, { idempotent: true }).catch(() => {});
+            } else {
+                // Fallback when native high-DPI renderer is unavailable
+                const renderQuality = format === 'jpeg' ? clampedQuality : 100;
+                const thumb = await PdfThumbnail.generate(uri, pageNum - 1, renderQuality);
+                width = thumb.width;
+                height = thumb.height;
+
+                if (format === 'jpeg') {
+                    await FileSystem.copyAsync({ from: thumb.uri, to: finalUri });
+                    FileSystem.deleteAsync(thumb.uri, { idempotent: true }).catch(() => {});
+                } else {
+                    const manipulated = await manipulateAsync(thumb.uri, [], {
+                        format: meta.saveFormat,
+                        compress: format === 'png' ? 1 : clampedQuality / 100,
+                    });
+                    width = manipulated.width;
+                    height = manipulated.height;
+
+                    await FileSystem.copyAsync({ from: manipulated.uri, to: finalUri });
+                    FileSystem.deleteAsync(thumb.uri, { idempotent: true }).catch(() => {});
+                    FileSystem.deleteAsync(manipulated.uri, { idempotent: true }).catch(() => {});
+                }
+            }
+
+            images.push({
+                pageNumber: pageNum,
+                uri: finalUri,
+                filename,
+                mimeType: meta.mimeType,
+                width,
+                height,
+                format,
+            });
+
+            if (i % 3 === 0) {
+                await new Promise(resolve => setTimeout(resolve, 10));
+            }
+        }
+
+        console.log(`[PdfToImages] Successfully generated ${images.length} image(s).`);
+        return {
+            success: true,
+            images,
+        };
+    } catch (error) {
+        console.error('[PdfToImages] Failed:', error);
+        const msg = (error as Error).message || 'Failed to convert PDF pages to images';
+        return {
+            success: false,
+            error: msg,
+            errorType: msg.includes('OOM') ? 'memory' : 'unknown',
         };
     }
 };

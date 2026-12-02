@@ -20,7 +20,7 @@ import { HistoryItem, SettingsStorage } from '../../utils/settingsStorage';
 const HAS_LAUNCHED_KEY = 'has_launched_v2';
 const HAS_AGREED_KEY = 'has_agreed_privacy_v2';
 
-export type ToolType = 'darkmode' | 'unlock' | 'protect' | 'merge' | 'split' | 'rotate';
+export type ToolType = 'darkmode' | 'pdf2image' | 'unlock' | 'protect' | 'merge' | 'split' | 'rotate';
 
 interface ToolCardItem {
     id: ToolType;
@@ -39,6 +39,14 @@ const TOOLS: ToolCardItem[] = [
         descKey: 'toolDarkModeDesc',
         color: '#6C5CE7',
         tag: '人気',
+    },
+    {
+        id: 'pdf2image',
+        icon: 'images',
+        titleKey: 'toolPdfToImage',
+        descKey: 'toolPdfToImageDesc',
+        color: '#00B894',
+        tag: 'プレビュー',
     },
     {
         id: 'unlock',

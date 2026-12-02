@@ -20,6 +20,7 @@ export default function RootLayout() {
         <Stack.Screen name="tool" options={{ headerShown: false }} />
         <Stack.Screen name="result" options={{ headerShown: true, title: 'Result' }} />
         <Stack.Screen name="batch-result" options={{ headerShown: true, title: 'Batch Result' }} />
+        <Stack.Screen name="image-result" options={{ headerShown: false }} />
         <Stack.Screen name="modal" options={{ presentation: 'modal', title: 'Modal' }} />
       </Stack>
       <StatusBar style="auto" />

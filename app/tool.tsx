@@ -11,6 +11,7 @@ import {
     Dimensions,
     Image,
     KeyboardAvoidingView,
+    Modal,
     Platform,
     ScrollView,
     StyleSheet,
@@ -24,6 +25,9 @@ import PdfThumbnail from 'react-native-pdf-thumbnail';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import {
+    convertPdfToImages,
+    ImageExportDpi,
+    ImageExportFormat,
     invertPdfColors,
     invertPdfSmart,
     mergePdfs,
@@ -34,7 +38,7 @@ import {
 } from '../utils/pdfUtils';
 import { SettingsStorage } from '../utils/settingsStorage';
 
-export type ToolType = 'darkmode' | 'unlock' | 'protect' | 'merge' | 'split' | 'rotate';
+export type ToolType = 'darkmode' | 'pdf2image' | 'unlock' | 'protect' | 'merge' | 'split' | 'rotate';
 
 interface ToolConfig {
     id: ToolType;
@@ -53,6 +57,14 @@ const TOOL_CONFIGS: Record<ToolType, ToolConfig> = {
         descKey: 'toolDarkModeDesc',
         color: '#6C5CE7',
         actionTextKey: 'convertButton',
+    },
+    pdf2image: {
+        id: 'pdf2image',
+        icon: 'images',
+        titleKey: 'toolPdfToImage',
+        descKey: 'toolPdfToImageDesc',
+        color: '#00B894',
+        actionTextKey: 'convertToImages',
     },
     unlock: {
         id: 'unlock',
@@ -119,11 +131,21 @@ export default function ToolScreen() {
     const [showPassword, setShowPassword] = useState<boolean>(false);
     const [rotationAngle, setRotationAngle] = useState<90 | 180 | 270>(90);
 
+    // PDF to Image options
+    const [imageFormat, setImageFormat] = useState<ImageExportFormat>('jpeg');
+    const [imageQuality, setImageQuality] = useState<number>(85);
+    const [imageDpi, setImageDpi] = useState<ImageExportDpi>(200);
+
     // Split / Page selection state
     const [totalPages, setTotalPages] = useState<number>(0);
     const [selectedPages, setSelectedPages] = useState<Set<number>>(new Set());
     const [thumbnails, setThumbnails] = useState<string[]>([]);
     const [isLoadingPages, setIsLoadingPages] = useState<boolean>(false);
+
+    // Page preview modal state
+    const [previewModalPage, setPreviewModalPage] = useState<number | null>(null);
+    const [highResPreviewUri, setHighResPreviewUri] = useState<string | null>(null);
+    const [isLoadingHighRes, setIsLoadingHighRes] = useState<boolean>(false);
 
     // Initial load
     useEffect(() => {
@@ -149,6 +171,9 @@ export default function ToolScreen() {
         switch (toolId) {
             case 'darkmode':
                 setOutputFilename(`${cleanName}${suffix}.pdf`);
+                break;
+            case 'pdf2image':
+                setOutputFilename(cleanName);
                 break;
             case 'unlock':
                 setOutputFilename(`${cleanName}_unlocked.pdf`);
@@ -179,8 +204,8 @@ export default function ToolScreen() {
             setSelectedFiles(files);
             updateOutputFilename(files[0].name);
 
-            // If split or rotate, load page count and thumbnails
-            if (toolId === 'split' || toolId === 'rotate') {
+            // If split, rotate, or pdf2image, load page count and thumbnails
+            if (toolId === 'split' || toolId === 'rotate' || toolId === 'pdf2image') {
                 loadPdfInfo(files[0].uri);
             }
         }
@@ -189,35 +214,62 @@ export default function ToolScreen() {
     const loadPdfInfo = async (uri: string) => {
         try {
             setIsLoadingPages(true);
+            setThumbnails([]);
             const base64 = await FileSystem.readAsStringAsync(uri, { encoding: 'base64' });
             const doc = await PDFDocument.load(base64, { ignoreEncryption: true });
             const count = doc.getPageCount();
             setTotalPages(count);
 
-            // Default: select first page in split mode
+            // Default selection: first page for split, all pages for pdf2image
             if (toolId === 'split') {
                 const initial = new Set<number>();
                 if (count > 0) initial.add(1);
                 setSelectedPages(initial);
+            } else if (toolId === 'pdf2image') {
+                const initial = new Set<number>();
+                for (let i = 1; i <= count; i++) initial.add(i);
+                setSelectedPages(initial);
             }
 
-            // Generate thumbnails for up to 30 pages
+            setIsLoadingPages(false);
+
+            // Generate thumbnails progressively for up to 50 pages
             try {
                 const thumbs: string[] = [];
-                const limit = Math.min(count, 30);
+                const limit = Math.min(count, 50);
                 for (let i = 0; i < limit; i++) {
                     const thumb = await PdfThumbnail.generate(uri, i, 60);
                     thumbs.push(thumb.uri);
+                    if (i === 0 || (i + 1) % 3 === 0 || i === limit - 1) {
+                        setThumbnails([...thumbs]);
+                    }
                 }
-                setThumbnails(thumbs);
             } catch (thumbErr) {
                 console.log('Thumbnail generation fallback to placeholder:', thumbErr);
             }
         } catch (e) {
             console.warn('Could not parse PDF pages:', e);
-        } finally {
             setIsLoadingPages(false);
         }
+    };
+
+    const openPagePreview = async (pageNum: number) => {
+        if (!selectedFiles[0]) return;
+        setPreviewModalPage(pageNum);
+        setHighResPreviewUri(thumbnails[pageNum - 1] || null);
+        setIsLoadingHighRes(true);
+        try {
+            const highRes = await PdfThumbnail.generate(selectedFiles[0].uri, pageNum - 1, 85);
+            setHighResPreviewUri(highRes.uri);
+        } catch (err) {
+            console.log('High-res preview generation error:', err);
+        } finally {
+            setIsLoadingHighRes(false);
+        }
+    };
+
+    const adjustQuality = (delta: number) => {
+        setImageQuality(prev => Math.min(100, Math.max(10, prev + delta)));
     };
 
     const pickDocument = async () => {
@@ -312,6 +364,45 @@ export default function ToolScreen() {
                         : invertPdfColors(firstFile.uri, targetOutputName, conversionMode === 'raster', progressCb)
                     );
                     break;
+
+                case 'pdf2image': {
+                    if (selectedPages.size === 0) {
+                        Alert.alert(t('error'), t('selectPagesToConvert'));
+                        setIsProcessing(false);
+                        return;
+                    }
+                    const pagesToConvert = Array.from(selectedPages).sort((a, b) => a - b);
+                    const imgResult = await convertPdfToImages(
+                        firstFile.uri,
+                        pagesToConvert,
+                        imageFormat,
+                        imageQuality,
+                        outputFilename || firstFile.name,
+                        progressCb,
+                        imageDpi
+                    );
+
+                    if (imgResult.success && imgResult.images && imgResult.images.length > 0) {
+                        setStatus(t('conversionComplete'));
+                        setTimeout(() => {
+                            setIsProcessing(false);
+                            router.push({
+                                pathname: '/image-result' as any,
+                                params: {
+                                    images: JSON.stringify(imgResult.images),
+                                    format: imageFormat,
+                                    quality: String(imageQuality),
+                                },
+                            });
+                        }, 100);
+                    } else {
+                        const errMsg = imgResult.error || 'Image conversion failed';
+                        setStatus(t('error') + ': ' + errMsg);
+                        Alert.alert(t('error'), errMsg);
+                        setIsProcessing(false);
+                    }
+                    return;
+                }
 
                 case 'unlock':
                     if (!passwordInput) {
@@ -548,8 +639,8 @@ export default function ToolScreen() {
                                         </View>
                                     ))}
                                 </View>
-                            ) : toolId === 'split' ? (
-                                /* Split Mode: Visual Page Selector Grid */
+                            ) : (toolId === 'split' || toolId === 'pdf2image') ? (
+                                /* Split & PDF-to-Image Mode: Visual Page Selector Grid + Format/Quality Controls */
                                 <View style={styles.splitSection}>
                                     <View style={styles.fileHeaderBanner}>
                                         <View style={{ flex: 1 }}>
@@ -588,7 +679,7 @@ export default function ToolScreen() {
 
                                     {isLoadingPages ? (
                                         <View style={styles.pageLoadingBox}>
-                                            <ActivityIndicator size="small" color="#FD79A8" />
+                                            <ActivityIndicator size="small" color={tool.color} />
                                             <Text style={styles.pageLoadingText}>ページを読み込み中...</Text>
                                         </View>
                                     ) : (
@@ -603,7 +694,10 @@ export default function ToolScreen() {
                                                         key={pageNum}
                                                         style={[
                                                             styles.pageGridItem,
-                                                            isSelected && styles.pageGridItemSelected,
+                                                            isSelected && {
+                                                                borderColor: tool.color,
+                                                                backgroundColor: tool.color + '18',
+                                                            },
                                                         ]}
                                                         onPress={() => togglePageSelection(pageNum)}
                                                         activeOpacity={0.8}
@@ -619,15 +713,27 @@ export default function ToolScreen() {
                                                                 <Ionicons
                                                                     name="document-outline"
                                                                     size={30}
-                                                                    color={isSelected ? '#FD79A8' : '#4B5563'}
+                                                                    color={isSelected ? tool.color : '#4B5563'}
                                                                 />
                                                             </View>
                                                         )}
+                                                        <TouchableOpacity
+                                                            style={styles.previewExpandBadge}
+                                                            onPress={() => openPagePreview(pageNum)}
+                                                            hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                                                        >
+                                                            <Ionicons name="expand-outline" size={12} color="#FFFFFF" />
+                                                        </TouchableOpacity>
                                                         <View style={styles.pageNumberBadge}>
                                                             <Text style={styles.pageNumberText}>{pageNum}</Text>
                                                         </View>
                                                         {isSelected && (
-                                                            <View style={styles.checkedBadge}>
+                                                            <View
+                                                                style={[
+                                                                    styles.checkedBadge,
+                                                                    { backgroundColor: tool.color },
+                                                                ]}
+                                                            >
                                                                 <Ionicons name="checkmark" size={14} color="#FFFFFF" />
                                                             </View>
                                                         )}
@@ -635,6 +741,190 @@ export default function ToolScreen() {
                                                 );
                                             })}
                                         </View>
+                                    )}
+
+                                    {/* PDF-to-Image Format & Quality Options */}
+                                    {toolId === 'pdf2image' && (
+                                        <>
+                                            <View style={styles.optionBlock}>
+                                                <Text style={styles.optionHeading}>{t('imageFormatLabel')}</Text>
+                                                <View style={styles.segmentedControl}>
+                                                    {(['jpeg', 'png', 'webp'] as ImageExportFormat[]).map((fmt) => (
+                                                        <TouchableOpacity
+                                                            key={fmt}
+                                                            style={[
+                                                                styles.segmentItem,
+                                                                imageFormat === fmt && styles.segmentItemActive,
+                                                            ]}
+                                                            onPress={() => setImageFormat(fmt)}
+                                                            activeOpacity={0.8}
+                                                        >
+                                                            <Text
+                                                                style={[
+                                                                    styles.segmentText,
+                                                                    imageFormat === fmt && {
+                                                                        color: '#00B894',
+                                                                        fontWeight: '700',
+                                                                    },
+                                                                ]}
+                                                            >
+                                                                {fmt.toUpperCase()}
+                                                            </Text>
+                                                        </TouchableOpacity>
+                                                    ))}
+                                                </View>
+                                                <Text style={styles.fieldHint}>
+                                                    {imageFormat === 'jpeg'
+                                                        ? t('imageFormatJpegHint')
+                                                        : imageFormat === 'png'
+                                                            ? t('imageFormatPngHint')
+                                                            : t('imageFormatWebpHint')}
+                                                </Text>
+                                            </View>
+
+                                            <View style={styles.optionBlock}>
+                                                <View style={styles.qualityHeaderRow}>
+                                                    <Text style={[styles.optionHeading, { marginBottom: 0 }]}>{t('imageResolutionLabel')}</Text>
+                                                    <View style={styles.qualityValuePill}>
+                                                        <Text style={styles.qualityValueText}>
+                                                            {imageDpi} DPI
+                                                        </Text>
+                                                    </View>
+                                                </View>
+                                                <View style={styles.segmentedControl}>
+                                                    {([
+                                                        { label: `${t('dpiLow')}\n100`, value: 100 as ImageExportDpi },
+                                                        { label: `${t('dpiStandard')}\n150`, value: 150 as ImageExportDpi },
+                                                        { label: `${t('dpiHigh')}\n200`, value: 200 as ImageExportDpi },
+                                                        { label: `${t('dpiPrint')}\n300`, value: 300 as ImageExportDpi },
+                                                    ]).map((preset) => (
+                                                        <TouchableOpacity
+                                                            key={preset.value}
+                                                            style={[
+                                                                styles.segmentItem,
+                                                                imageDpi === preset.value &&
+                                                                    styles.segmentItemActive,
+                                                            ]}
+                                                            onPress={() => setImageDpi(preset.value)}
+                                                            activeOpacity={0.8}
+                                                        >
+                                                            <Text
+                                                                style={[
+                                                                    styles.presetText,
+                                                                    { textAlign: 'center' },
+                                                                    imageDpi === preset.value && {
+                                                                        color: '#00B894',
+                                                                        fontWeight: '700',
+                                                                    },
+                                                                ]}
+                                                            >
+                                                                {preset.label}
+                                                            </Text>
+                                                        </TouchableOpacity>
+                                                    ))}
+                                                </View>
+                                                <Text style={styles.fieldHint}>
+                                                    {imageDpi === 100
+                                                        ? t('dpiHint100')
+                                                        : imageDpi === 150
+                                                            ? t('dpiHint150')
+                                                            : imageDpi === 200
+                                                                ? t('dpiHint200')
+                                                                : t('dpiHint300')}
+                                                </Text>
+                                            </View>
+
+                                            <View style={styles.optionBlock}>
+                                                <View style={styles.qualityHeaderRow}>
+                                                    <Text style={[styles.optionHeading, { marginBottom: 0 }]}>{t('imageQualityLabel')}</Text>
+                                                    {imageFormat !== 'png' && (
+                                                        <View style={styles.qualityValuePill}>
+                                                            <Text style={styles.qualityValueText}>
+                                                                {imageQuality}%
+                                                            </Text>
+                                                        </View>
+                                                    )}
+                                                </View>
+
+                                                {imageFormat === 'png' ? (
+                                                    <View style={styles.losslessInfoBox}>
+                                                        <Ionicons
+                                                            name="information-circle-outline"
+                                                            size={18}
+                                                            color="#00B894"
+                                                        />
+                                                        <Text style={styles.losslessInfoText}>
+                                                            {t('pngLosslessNote')}
+                                                        </Text>
+                                                    </View>
+                                                ) : (
+                                                    <View style={styles.qualityPanel}>
+                                                        <View style={styles.segmentedControl}>
+                                                            {[
+                                                                { label: `${t('qualityLow')} (50%)`, value: 50 },
+                                                                { label: `${t('qualityMedium')} (75%)`, value: 75 },
+                                                                { label: `${t('qualityHigh')} (90%)`, value: 90 },
+                                                                { label: `${t('qualityMax')} (100%)`, value: 100 },
+                                                            ].map((preset) => (
+                                                                <TouchableOpacity
+                                                                    key={preset.value}
+                                                                    style={[
+                                                                        styles.segmentItem,
+                                                                        imageQuality === preset.value &&
+                                                                            styles.segmentItemActive,
+                                                                    ]}
+                                                                    onPress={() => setImageQuality(preset.value)}
+                                                                    activeOpacity={0.8}
+                                                                >
+                                                                    <Text
+                                                                        style={[
+                                                                            styles.presetText,
+                                                                            imageQuality === preset.value && {
+                                                                                color: '#00B894',
+                                                                                fontWeight: '700',
+                                                                            },
+                                                                        ]}
+                                                                    >
+                                                                        {preset.label}
+                                                                    </Text>
+                                                                </TouchableOpacity>
+                                                            ))}
+                                                        </View>
+
+                                                        <View style={styles.qualityStepperRow}>
+                                                            <TouchableOpacity
+                                                                style={[
+                                                                    styles.stepperBtn,
+                                                                    imageQuality <= 10 && { opacity: 0.35 },
+                                                                ]}
+                                                                onPress={() => adjustQuality(-5)}
+                                                                disabled={imageQuality <= 10}
+                                                            >
+                                                                <Ionicons name="remove" size={18} color="#FFFFFF" />
+                                                            </TouchableOpacity>
+                                                            <View style={styles.qualityBarTrack}>
+                                                                <View
+                                                                    style={[
+                                                                        styles.qualityBarFill,
+                                                                        { width: `${imageQuality}%` },
+                                                                    ]}
+                                                                />
+                                                            </View>
+                                                            <TouchableOpacity
+                                                                style={[
+                                                                    styles.stepperBtn,
+                                                                    imageQuality >= 100 && { opacity: 0.35 },
+                                                                ]}
+                                                                onPress={() => adjustQuality(5)}
+                                                                disabled={imageQuality >= 100}
+                                                            >
+                                                                <Ionicons name="add" size={18} color="#FFFFFF" />
+                                                            </TouchableOpacity>
+                                                        </View>
+                                                    </View>
+                                                )}
+                                            </View>
+                                        </>
                                     )}
                                 </View>
                             ) : (
@@ -777,7 +1067,9 @@ export default function ToolScreen() {
 
                             {/* Output Filename Field */}
                             <View style={styles.optionBlock}>
-                                <Text style={styles.optionHeading}>{t('outputFilename')}</Text>
+                                <Text style={styles.optionHeading}>
+                                    {toolId === 'pdf2image' ? t('outputFilePrefix') : t('outputFilename')}
+                                </Text>
                                 <View style={styles.inputWithIcon}>
                                     <Ionicons
                                         name="pencil-outline"
@@ -789,11 +1081,18 @@ export default function ToolScreen() {
                                         style={styles.inputInner}
                                         value={outputFilename}
                                         onChangeText={setOutputFilename}
-                                        placeholder="output.pdf"
+                                        placeholder={toolId === 'pdf2image' ? 'document' : 'output.pdf'}
                                         placeholderTextColor="#64748B"
                                         autoCapitalize="none"
                                     />
                                 </View>
+                                {toolId === 'pdf2image' && (
+                                    <Text style={styles.fieldHint}>
+                                        {t('outputFilePrefixHint', {
+                                            example: `${(outputFilename || 'page').replace(/\.(pdf|jpe?g|png|webp)$/i, '')}_p${Array.from(selectedPages).sort((a, b) => a - b)[0] || 1}.${imageFormat === 'jpeg' ? 'jpg' : imageFormat}`,
+                                        })}
+                                    </Text>
+                                )}
                             </View>
 
                             {/* Primary Action Button */}
@@ -820,7 +1119,9 @@ export default function ToolScreen() {
                                         <Text style={styles.executeButtonText}>
                                             {toolId === 'split'
                                                 ? `選択した ${selectedPages.size} ページを抽出`
-                                                : t(tool.actionTextKey)}
+                                                : toolId === 'pdf2image'
+                                                    ? t('convertSelectedPagesToImages', { count: selectedPages.size })
+                                                    : t(tool.actionTextKey)}
                                         </Text>
                                     </View>
                                 )}
@@ -833,6 +1134,103 @@ export default function ToolScreen() {
                     <View style={{ height: 40 }} />
                 </ScrollView>
             </KeyboardAvoidingView>
+
+            {/* Large Page Preview Modal */}
+            <Modal
+                visible={previewModalPage !== null}
+                transparent={true}
+                animationType="fade"
+                onRequestClose={() => setPreviewModalPage(null)}
+            >
+                <View style={styles.previewModalBackdrop}>
+                    <View style={[styles.previewModalHeader, { paddingTop: Math.max(insets.top, 16) }]}>
+                        <Text style={styles.previewModalTitle}>
+                            {previewModalPage !== null
+                                ? t('pagePreviewTitle', { page: previewModalPage })
+                                : ''}
+                        </Text>
+                        <TouchableOpacity
+                            style={styles.previewModalCloseBtn}
+                            onPress={() => setPreviewModalPage(null)}
+                        >
+                            <Ionicons name="close" size={22} color="#FFFFFF" />
+                        </TouchableOpacity>
+                    </View>
+
+                    <View style={styles.previewModalBody}>
+                        {highResPreviewUri ? (
+                            <Image
+                                source={{ uri: highResPreviewUri }}
+                                style={styles.previewModalImage}
+                                resizeMode="contain"
+                            />
+                        ) : (
+                            <ActivityIndicator size="large" color={tool.color} />
+                        )}
+                        {isLoadingHighRes && highResPreviewUri && (
+                            <View style={styles.previewModalSpinnerBadge}>
+                                <ActivityIndicator size="small" color="#FFFFFF" />
+                            </View>
+                        )}
+                    </View>
+
+                    {previewModalPage !== null && (
+                        <View
+                            style={[
+                                styles.previewModalFooter,
+                                { paddingBottom: Math.max(insets.bottom, 20) },
+                            ]}
+                        >
+                            <TouchableOpacity
+                                style={[
+                                    styles.previewNavBtn,
+                                    previewModalPage <= 1 && { opacity: 0.3 },
+                                ]}
+                                disabled={previewModalPage <= 1}
+                                onPress={() => openPagePreview(previewModalPage - 1)}
+                            >
+                                <Ionicons name="chevron-back" size={22} color="#FFFFFF" />
+                            </TouchableOpacity>
+
+                            <TouchableOpacity
+                                style={[
+                                    styles.previewToggleSelectBtn,
+                                    selectedPages.has(previewModalPage)
+                                        ? { backgroundColor: '#1E2536', borderColor: '#475569' }
+                                        : { backgroundColor: tool.color, borderColor: tool.color },
+                                ]}
+                                onPress={() => togglePageSelection(previewModalPage)}
+                            >
+                                <Ionicons
+                                    name={
+                                        selectedPages.has(previewModalPage)
+                                            ? 'close-circle-outline'
+                                            : 'checkmark-circle-outline'
+                                    }
+                                    size={18}
+                                    color="#FFFFFF"
+                                />
+                                <Text style={styles.previewToggleSelectText}>
+                                    {selectedPages.has(previewModalPage)
+                                        ? t('deselectThisPage')
+                                        : t('selectThisPage')}
+                                </Text>
+                            </TouchableOpacity>
+
+                            <TouchableOpacity
+                                style={[
+                                    styles.previewNavBtn,
+                                    previewModalPage >= totalPages && { opacity: 0.3 },
+                                ]}
+                                disabled={previewModalPage >= totalPages}
+                                onPress={() => openPagePreview(previewModalPage + 1)}
+                            >
+                                <Ionicons name="chevron-forward" size={22} color="#FFFFFF" />
+                            </TouchableOpacity>
+                        </View>
+                    )}
+                </View>
+            </Modal>
         </View>
     );
 }
@@ -1237,5 +1635,164 @@ const styles = StyleSheet.create({
         fontSize: 12,
         color: '#94A3B8',
         textAlign: 'center',
+    },
+    previewExpandBadge: {
+        position: 'absolute',
+        top: 6,
+        left: 6,
+        width: 24,
+        height: 24,
+        borderRadius: 12,
+        backgroundColor: 'rgba(0, 0, 0, 0.65)',
+        justifyContent: 'center',
+        alignItems: 'center',
+    },
+    qualityHeaderRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        marginBottom: 8,
+    },
+    qualityValuePill: {
+        backgroundColor: '#00B89425',
+        borderWidth: 1,
+        borderColor: '#00B89460',
+        paddingHorizontal: 10,
+        paddingVertical: 2,
+        borderRadius: 10,
+    },
+    qualityValueText: {
+        fontSize: 12,
+        fontWeight: '700',
+        color: '#00B894',
+    },
+    losslessInfoBox: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 8,
+        backgroundColor: '#151922',
+        borderRadius: 12,
+        paddingHorizontal: 14,
+        paddingVertical: 12,
+        borderWidth: 1,
+        borderColor: '#232938',
+    },
+    losslessInfoText: {
+        flex: 1,
+        fontSize: 12,
+        color: '#CBD5E1',
+        lineHeight: 17,
+    },
+    qualityPanel: {
+        gap: 10,
+    },
+    presetText: {
+        fontSize: 11,
+        fontWeight: '600',
+        color: '#64748B',
+    },
+    qualityStepperRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 10,
+        backgroundColor: '#151922',
+        borderRadius: 12,
+        padding: 8,
+        borderWidth: 1,
+        borderColor: '#232938',
+    },
+    stepperBtn: {
+        width: 34,
+        height: 34,
+        borderRadius: 8,
+        backgroundColor: '#1E2536',
+        justifyContent: 'center',
+        alignItems: 'center',
+    },
+    qualityBarTrack: {
+        flex: 1,
+        height: 8,
+        borderRadius: 4,
+        backgroundColor: '#232938',
+        overflow: 'hidden',
+    },
+    qualityBarFill: {
+        height: '100%',
+        backgroundColor: '#00B894',
+        borderRadius: 4,
+    },
+    previewModalBackdrop: {
+        flex: 1,
+        backgroundColor: 'rgba(6, 8, 12, 0.96)',
+    },
+    previewModalHeader: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        paddingHorizontal: 16,
+        paddingBottom: 12,
+    },
+    previewModalTitle: {
+        fontSize: 16,
+        fontWeight: '700',
+        color: '#FFFFFF',
+    },
+    previewModalCloseBtn: {
+        width: 38,
+        height: 38,
+        borderRadius: 19,
+        backgroundColor: '#1E2536',
+        justifyContent: 'center',
+        alignItems: 'center',
+    },
+    previewModalBody: {
+        flex: 1,
+        justifyContent: 'center',
+        alignItems: 'center',
+        padding: 16,
+        position: 'relative',
+    },
+    previewModalImage: {
+        width: '100%',
+        height: '100%',
+    },
+    previewModalSpinnerBadge: {
+        position: 'absolute',
+        bottom: 24,
+        right: 24,
+        backgroundColor: 'rgba(0, 0, 0, 0.6)',
+        padding: 8,
+        borderRadius: 16,
+    },
+    previewModalFooter: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        paddingHorizontal: 16,
+        paddingTop: 12,
+        gap: 12,
+    },
+    previewNavBtn: {
+        width: 44,
+        height: 44,
+        borderRadius: 22,
+        backgroundColor: '#1E2536',
+        justifyContent: 'center',
+        alignItems: 'center',
+    },
+    previewToggleSelectBtn: {
+        flex: 1,
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: 8,
+        height: 44,
+        borderRadius: 12,
+        borderWidth: 1,
+    },
+    previewToggleSelectText: {
+        fontSize: 14,
+        fontWeight: '700',
+        color: '#FFFFFF',
     },
 });
