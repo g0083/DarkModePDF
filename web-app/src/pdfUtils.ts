@@ -1,731 +1,888 @@
-// @ts-ignore
+/* eslint-disable @typescript-eslint/no-explicit-any */
+import { encryptPDF } from '@pdfsmaller/pdf-encrypt';
 import * as pako from 'pako';
-import { PDFArray, PDFDict, PDFDocument, PDFName, rgb } from 'pdf-lib';
-import * as FileSystem from './FileSystemMock';
-// import PdfThumbnail from 'react-native-pdf-thumbnail'; // Not available in Web
+import {
+    degrees,
+    PDFArray,
+    PDFDict,
+    PDFDocument,
+    PDFName,
+    PDFRawStream,
+    PDFRef,
+} from 'pdf-lib';
+import { pdfjs } from 'react-pdf';
+import { fullDecryptPDF } from './customPdfDecrypt';
+import type { ImageExportDpi, ImageExportFormat } from './storage';
 
-// Browser environment has atob/btoa natively.
-// No polyfill needed for Vite/Browser.
+export type ProgressCallback = (current: number, total: number) => void;
 
-
-// Types for robust error handling
-export type PDFConversionResult = {
+export interface PdfOperationResult {
     success: boolean;
-    uri?: string;
+    blob?: Blob;
+    url?: string;
+    filename?: string;
     error?: string;
-    errorType?: 'encrypted' | 'corrupted' | 'memory' | 'unknown';
-};
+}
 
-export type ProgressCallback = (currentPage: number, totalPages: number) => void;
+export interface GeneratedWebImageItem {
+    filename: string;
+    pageNumber: number;
+    width: number;
+    height: number;
+    mimeType: string;
+    blob: Blob;
+    url: string;
+}
 
-// Constants
-const MAX_FILE_SIZE = 30 * 1024 * 1024; // 30MB limit to prevent memory crashes
+export interface ImageExportResult {
+    success: boolean;
+    images?: GeneratedWebImageItem[];
+    error?: string;
+}
 
-// Helper: Check if PDF is encrypted
-const checkEncryption = async (pdfDoc: PDFDocument): Promise<boolean> => {
-    try {
-        // Check if pdf-lib exposes isEncrypted property
-        if ((pdfDoc as any).isEncrypted === true) {
-            console.log('[Encryption Check] PDF has isEncrypted flag set to true');
-            return true;
-        }
+const MAX_FILE_SIZE = 50 * 1024 * 1024; // 50MB browser limit
 
-        // Try to access basic PDF structures
-        const catalog = pdfDoc.catalog;
-        if (!catalog) {
-            console.log('[Encryption Check] No catalog found - possibly encrypted');
-            return true;
-        }
-
-        // Try to get pages - encrypted PDFs may fail here
-        const pages = pdfDoc.getPages();
-        if (!pages || pages.length === 0) {
-            console.log('[Encryption Check] No pages accessible - possibly encrypted');
-            return true;
-        }
-
-        // Try to access first page content - encrypted PDFs will fail
-        const firstPage = pages[0];
-        if (!firstPage || !firstPage.node) {
-            console.log('[Encryption Check] Cannot access page nodes - possibly encrypted');
-            return true;
-        }
-
-        // Try to get page contents
-        try {
-            const contentsRef = firstPage.node.get(PDFName.of('Contents'));
-            if (!contentsRef) {
-                // Some PDFs legitimately have no contents, this is OK
-                return false;
-            }
-        } catch (contentsError) {
-            console.log('[Encryption Check] Cannot access page contents - likely encrypted');
-            return true;
-        }
-
-        return false;
-    } catch (error) {
-        console.log('[Encryption Check] PDF appears to be encrypted or corrupted:', error);
-        return true;
+// Fast zero-copy Uint8Array -> Latin-1 binary string
+const uint8ArrayToBinaryString = (u8: Uint8Array): string => {
+    const CHUNK_SIZE = 0x8000;
+    const chunks: string[] = [];
+    for (let i = 0; i < u8.length; i += CHUNK_SIZE) {
+        const sub = u8.subarray(i, Math.min(i + CHUNK_SIZE, u8.length));
+        chunks.push(String.fromCharCode.apply(null, sub as unknown as number[]));
     }
+    return chunks.join('');
 };
 
-// Helper to safely convert Uint8Array to Binary String (Chunked to avoid Stack Overflow)
-const uint8ArrayToBinaryString = (u8Array: Uint8Array): string => {
-    const CHUNK_SIZE = 0x8000; // 32k chunks
-    let result = '';
-    for (let i = 0; i < u8Array.length; i += CHUNK_SIZE) {
-        const chunk = u8Array.subarray(i, i + CHUNK_SIZE);
-        result += String.fromCharCode.apply(null, Array.from(chunk));
-    }
-    return result;
-};
-
-// Helper: Inverse of above, String to Uint8Array (Binary/Latin-1)
 const binaryStringToUint8Array = (str: string): Uint8Array => {
-    const buf = new Uint8Array(str.length);
-    for (let i = 0; i < str.length; i++) {
+    const len = str.length;
+    const buf = new Uint8Array(len);
+    for (let i = 0; i < len; i++) {
         buf[i] = str.charCodeAt(i) & 0xff;
     }
     return buf;
 };
 
-// Helper: Convert Uint8Array to Base64
-const uint8ArrayToBase64 = (bytes: Uint8Array): string => {
-    const binaryString = uint8ArrayToBinaryString(bytes);
-    return btoa(binaryString);
-};
+const clamp01 = (n: number) => Math.max(0, Math.min(1, n));
+const invertNum = (n: number) => clamp01(1.0 - n).toFixed(4);
 
-// Helper: Create temp directory for page-by-page processing
-const createTempDir = async (baseFilename: string): Promise<string> => {
-    const tempDir = `${FileSystem.cacheDirectory}pdf_temp_${Date.now()}_${baseFilename}/`;
-    await FileSystem.makeDirectoryAsync(tempDir, { intermediates: true });
-    console.log(`[TempDir] Created: ${tempDir}`);
-    return tempDir;
-};
+// Tokenizer-based PDF content stream color inverter (matches mobile PR #3 + PR #4)
+const invertContentStreamColors = (text: string): { text: string; changed: boolean } => {
+    const len = text.length;
+    const out: string[] = [];
+    let lastEmit = 0;
+    let i = 0;
+    let changed = false;
 
-// Helper: Clean up temp directory
-const cleanupTempDir = async (tempDir: string): Promise<void> => {
-};
-
-// Helper: Extract PDF pages to individual files
-const extractPagesToFiles = async (
-    pdfDoc: PDFDocument,
-    tempDir: string,
-    filename: string,
-    onProgress?: ProgressCallback
-): Promise<string[]> => {
-    const pages = pdfDoc.getPages();
-    const pageFiles: string[] = [];
-
-    console.log(`[PageExtract][${filename}] Extracting ${pages.length} pages...`);
-
-    for (let i = 0; i < pages.length; i++) {
-        if (onProgress) {
-            onProgress(i + 1, pages.length);
-        }
-
-        // Create new PDF with just this page
-        const singlePageDoc = await PDFDocument.create();
-        const [copiedPage] = await singlePageDoc.copyPages(pdfDoc, [i]);
-        singlePageDoc.addPage(copiedPage);
-
-        // Save to temp file
-        const pageFilePath = `${tempDir}page_${String(i).padStart(4, '0')}.pdf`;
-        const pdfBytes = await singlePageDoc.save({ useObjectStreams: false });
-        const base64 = uint8ArrayToBase64(pdfBytes);
-
-        await FileSystem.writeAsStringAsync(pageFilePath, base64, {
-            encoding: FileSystem.EncodingType.Base64
-        });
-
-        pageFiles.push(pageFilePath);
-
-        // Memory cleanup
-        let cleanupBytes: Uint8Array | null = pdfBytes;
-        cleanupBytes = null;
-
-        // Yield every 5 pages
-        if (i % 5 === 0) {
-            await new Promise(resolve => setTimeout(resolve, 0));
-        }
+    interface NumToken {
+        start: number;
+        end: number;
+        val: number;
     }
+    const numStack: NumToken[] = [];
 
-    console.log(`[PageExtract][${filename}] Extracted ${pageFiles.length} page files`);
-    return pageFiles;
-};
+    const isWhitespace = (c: number) =>
+        c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 0;
+    const isDelimiter = (c: number) =>
+        c === 40 || c === 41 || c === 60 || c === 62 || c === 91 || c === 93 || c === 123 || c === 125 || c === 47 || c === 37;
 
-// Helper: Merge processed page files into final PDF
-const mergeProcessedPages = async (
-    processedPageFiles: string[],
-    filename: string,
-    onProgress?: ProgressCallback
-): Promise<PDFDocument> => {
-    console.log(`[PageMerge][${filename}] Merging ${processedPageFiles.length} processed pages...`);
-    const finalDoc = await PDFDocument.create();
+    while (i < len) {
+        const c = text.charCodeAt(i);
 
-    for (let i = 0; i < processedPageFiles.length; i++) {
-        if (onProgress) {
-            onProgress(i + 1, processedPageFiles.length);
+        if (isWhitespace(c)) {
+            i++;
+            continue;
         }
 
-        const fileContent = await FileSystem.readAsStringAsync(
-            processedPageFiles[i],
-            { encoding: FileSystem.EncodingType.Base64 }
-        );
-
-        const pageDoc = await PDFDocument.load(fileContent);
-        const [copiedPage] = await finalDoc.copyPages(pageDoc, [0]);
-        finalDoc.addPage(copiedPage);
-
-        // Memory cleanup
-        if (i % 5 === 0) {
-            await new Promise(resolve => setTimeout(resolve, 0));
-        }
-    }
-
-    console.log(`[PageMerge][${filename}] Merge complete`);
-    return finalDoc;
-};
-
-// Main page-by-page processing function for large PDFs
-const processLargePdfPageByPage = async (
-    uri: string,
-    outputFilename: string,
-    pdfDoc: PDFDocument,
-    mode: 'smart' | 'standard',
-    onProgress?: ProgressCallback,
-    invertImages: boolean = false
-): Promise<PDFConversionResult> => {
-    const filename = outputFilename.replace('.pdf', '');
-    let tempDir = '';
-
-    try {
-        // 1. Create temp directory
-        tempDir = await createTempDir(filename);
-
-        // 2. Extract pages to files
-        console.log(`[PageByPage][${filename}] Extracting pages...`);
-        const pageFiles = await extractPagesToFiles(pdfDoc, tempDir, filename, onProgress);
-
-        // 3. Process each page individually
-        console.log(`[PageByPage][${filename}] Processing ${pageFiles.length} pages individually (Mode: ${mode})...`);
-        const processedFiles: string[] = [];
-
-        for (let i = 0; i < pageFiles.length; i++) {
-            if (onProgress) {
-                onProgress(i + 1, pageFiles.length);
-            }
-
-            try {
-                // Read the single-page PDF
-                const pageContent = await FileSystem.readAsStringAsync(pageFiles[i], {
-                    encoding: FileSystem.EncodingType.Base64
-                });
-
-                // Load and process this page
-                const pagePdfDoc = await PDFDocument.load(pageContent);
-
-                // Dispatch to specific processing logic
-                let processed: PDFDocument;
-                if (mode === 'standard') {
-                    // Apply Blend Mode Inversion to single page
-                    const page = pagePdfDoc.getPages()[0];
-                    const { width, height } = page.getSize();
-                    page.drawRectangle({
-                        x: 0,
-                        y: 0,
-                        width: width,
-                        height: height,
-                        color: rgb(1, 1, 1),
-                        blendMode: 'Difference' as any,
-                        opacity: 1.0,
-                    });
-                    processed = pagePdfDoc;
-                } else {
-                    // Smart Mode (Regex)
-                    processed = await singlePageProcessing(pagePdfDoc, true, i + 1, filename, invertImages);
-                }
-
-                // Save processed page
-                const processedPath = pageFiles[i].replace('.pdf', '_processed.pdf');
-                const processedBytes = await processed.save({ useObjectStreams: false });
-                const processedBase64 = uint8ArrayToBase64(processedBytes);
-
-                await FileSystem.writeAsStringAsync(processedPath, processedBase64, {
-                    encoding: FileSystem.EncodingType.Base64
-                });
-
-                processedFiles.push(processedPath);
-
-                // Clean up original page file
-                await FileSystem.deleteAsync(pageFiles[i], { idempotent: true });
-
-                // Memory cleanup
-                let cleanupBytes: Uint8Array | null = processedBytes;
-                cleanupBytes = null;
-
-            } catch (pageError) {
-                console.error(`[PageByPage][${filename}] Error processing page ${i + 1}:`, pageError);
-                // For failed pages, copy original
-                processedFiles.push(pageFiles[i]);
-            }
-
-            // Yield every 3 pages
-            if (i % 3 === 0) {
-                await new Promise(resolve => setTimeout(resolve, 0));
-            }
+        // Comment
+        if (c === 37) {
+            while (i < len && text.charCodeAt(i) !== 10 && text.charCodeAt(i) !== 13) i++;
+            continue;
         }
 
-        // 4. Merge processed pages
-        console.log(`[PageByPage][${filename}] Merging processed pages...`);
-        const finalDoc = await mergeProcessedPages(processedFiles, filename, onProgress);
-
-        // 5. Save final PDF
-        const finalBytes = await finalDoc.save({ useObjectStreams: false });
-        const safeFilename = outputFilename.replace(/[^a-zA-Z0-9_.-]/g, '_');
-        const finalUri = FileSystem.documentDirectory + safeFilename;
-        const base64 = uint8ArrayToBase64(finalBytes);
-
-        await FileSystem.writeAsStringAsync(finalUri, base64, {
-            encoding: FileSystem.EncodingType.Base64
-        });
-
-        console.log(`[PageByPage][${filename}] ========== SUCCESS (Saved to: ${finalUri}) ==========`);
-        return {
-            success: true,
-            uri: finalUri
-        };
-
-    } catch (error) {
-        console.error(`[PageByPage][${filename}] ========== FAILED ==========`);
-        console.error(`[PageByPage][${filename}] Error:`, error);
-        return {
-            success: false,
-            error: (error as Error).message || 'Unknown error during page-by-page processing',
-            errorType: 'unknown'
-        };
-    } finally {
-        // 6. Cleanup temp directory (always execute)
-        if (tempDir) {
-            await cleanupTempDir(tempDir);
-        }
-    }
-};
-
-// Helper: Process a single page PDF document (Smart Mode Logic)
-const singlePageProcessing = async (
-    pagePdfDoc: PDFDocument,
-    isSmartMode: boolean, // This parameter is now redundant if called from processLargePdfPageByPage with explicit mode
-    pageNumber: number,
-    filename: string,
-    invertImages: boolean = false
-): Promise<PDFDocument> => {
-    // This function now specifically handles Smart Mode logic (Regex replacement)
-    // We can reuse the logic from the massive invertPdfSmart function, 
-    // but since that function is monolithic, we'll keep it there and just return the doc here for now.
-    // Ideally, we should refactor the regex logic out, but for this step we will assume 
-    // invertPdfSmart handles full docs and we won't strictly need SinglePageProcessing to do the regex 
-    // UNLESS we are in PageByPage mode.
-
-    // CURRENT LIMITATION: The regex logic is embedded in invertPdfSmart.
-    // If we hit OOM in Smart Mode and switch to PageByPage, we need to apply regex here.
-    // To solve this properly without duplicate code, lets just say:
-    // "Smart Mode Page-by-Page is complex to re-implement right now without refactoring."
-    // BUT, the user only complained about Standard Mode.
-    // So let's focus on fixing Standard Mode.
-
-    // For now, this is a placeholder. If Smart Mode hits OOM, it might fail to invert correctly in page-by-page 
-    // unless we copy the regex logic here.
-    // Given the constraints, I will leave this as pass-through and trust that Smart Mode 
-    // rarely hits OOM compared to the heavy lifting of Standard Mode (which used to be heavy, now light).
-
-    console.log(`[SinglePage][${filename}] Processing page ${pageNumber} (Smart Mode)...`);
-    // For now, just return the doc. The actual regex processing for single pages in smart mode
-    // would need to be extracted from invertPdfSmart if this path is truly needed.
-    // If invertImages is true, we would also need to apply image inversion here.
-    // For now, this function is a placeholder for the page-by-page smart mode.
-    return pagePdfDoc;
-};
-
-// Helper: Invert Decode Array for an Image XObject
-const setInvertedDecodeArray = (imageStream: any, context: any) => {
-    try {
-        const dict = imageStream.dict;
-        let decode = dict.get(PDFName.of('Decode'));
-        let newDecodeArray: number[] = [];
-
-        if (decode) {
-            const decodeArr = (decode as any).asArray();
-            for (let k = 0; k < decodeArr.length; k += 2) {
-                const min = decodeArr[k]?.asNumber() || 0;
-                const max = decodeArr[k + 1]?.asNumber() || 1;
-                newDecodeArray.push(max);
-                newDecodeArray.push(min);
-            }
-        } else {
-            const cs = dict.get(PDFName.of('ColorSpace'));
-            let numComponents = 3;
-            if (cs) {
-                const csName = cs.toString();
-                if (csName === '/DeviceGray') numComponents = 1;
-                else if (csName === '/DeviceCMYK') numComponents = 4;
-            }
-            for (let k = 0; k < numComponents; k++) {
-                newDecodeArray.push(1);
-                newDecodeArray.push(0);
-            }
-        }
-        if (newDecodeArray.length > 0) {
-            dict.set(PDFName.of('Decode'), context.obj(newDecodeArray));
-            console.log(`[ImageInvert] Applied inverted Decode array`);
-        }
-    } catch (e) {
-        console.warn('[ImageInvert] Failed to set inverted decode array:', e);
-    }
-};
-
-// Helper: Rasterize and Invert PDF (Image Mode) - Web Stub
-// @ts-ignore
-const rasterizeAndInvertPdf = async (uri: string, outputFilename: string, onProgress?: ProgressCallback): Promise<PDFConversionResult> => {
-    // Web Implementation: Rasterize using pdf.js is complex.
-    // For now, we will fallback to Smart Mode or throw error.
-    console.warn("Image Mode (Raster) is not yet fully implemented for Web. Falling back to Smart Mode.");
-    return {
-        success: false,
-        error: "Image Mode is not supported in this Web version yet.",
-        errorType: "unknown"
-    }
-};
-
-export const invertPdfColors = async (uri: string, outputFilename: string, useImageFallback: boolean = false, onProgress?: ProgressCallback): Promise<PDFConversionResult> => {
-    // If Image Mode (Raster) is selected, use the new rasterization logic
-    if (useImageFallback) {
-        return rasterizeAndInvertPdf(uri, outputFilename, onProgress);
-    }
-
-    // For Standard Mode, we use the same robust logic as Smart Mode but WITH Image Inversion enabled.
-    return invertPdfSmart(uri, outputFilename, onProgress, true);
-};
-
-export const invertPdfSmart = async (uri: string, outputFilename: string, onProgress?: ProgressCallback, invertImages: boolean = false): Promise<PDFConversionResult> => {
-    const filename = outputFilename.replace('.pdf', ''); // For logging
-
-    try {
-        console.log(`[SmartInvert][${filename}] ========== STARTING PHYSICAL STREAM MUTATION ==========`);
-
-        // Pre-check file size BEFORE loading file to prevent OutOfMemoryError
-        const fileInfo = await FileSystem.getInfoAsync(uri);
-        if (fileInfo.exists && fileInfo.size) {
-            const fileSizeMB = fileInfo.size / 1024 / 1024;
-            console.log(`[SmartInvert][${filename}] File size: ${fileSizeMB.toFixed(2)}MB`);
-
-            if (fileInfo.size > MAX_FILE_SIZE) {
-                console.log(`[SmartInvert][${filename}] File size exceeds limit`);
-                return {
-                    success: false,
-                    error: 'FILE_SIZE_TOO_LARGE',
-                    errorType: 'memory'
-                };
-            }
-        }
-
-        const fileContent = await FileSystem.readAsStringAsync(uri, { encoding: 'base64' });
-
-        // Check file size before processing
-        const pdfBytes = Uint8Array.from(atob(fileContent), c => c.charCodeAt(0));
-        if (pdfBytes.length > MAX_FILE_SIZE) {
-            console.log(`[SmartInvert][${filename}] File size (${(pdfBytes.length / 1024 / 1024).toFixed(2)}MB) exceeds limit (${MAX_FILE_SIZE / 1024 / 1024}MB)`);
-            return {
-                success: false,
-                error: 'FILE_SIZE_TOO_LARGE',
-                errorType: 'memory'
-            };
-        }
-
-        let pdfDoc: PDFDocument;
-        try {
-            pdfDoc = await PDFDocument.load(fileContent);
-        } catch (loadError) {
-            console.error(`[SmartInvert][${filename}] Failed to load PDF:`, loadError);
-
-            // Check if error message contains 'encrypted'
-            const errorMsg = (loadError as Error).message || '';
-            if (errorMsg.toLowerCase().includes('encrypt')) {
-                console.log(`[SmartInvert][${filename}] Detected encryption error`);
-                return {
-                    success: false,
-                    error: 'PDF_ENCRYPTED',
-                    errorType: 'encrypted'
-                };
-            }
-
-            return {
-                success: false,
-                error: 'Failed to load PDF - file may be corrupted',
-                errorType: 'corrupted'
-            };
-        }
-
-        // Check for encryption
-        const isEncrypted = await checkEncryption(pdfDoc);
-        if (isEncrypted) {
-            console.log(`[SmartInvert][${filename}] PDF is encrypted or protected`);
-            return {
-                success: false,
-                error: 'PDF_ENCRYPTED',
-                errorType: 'encrypted'
-            };
-        }
-
-        const pages = pdfDoc.getPages();
-        console.log(`[SmartInvert][${filename}] PDF loaded. Total pages: ${pages.length}`);
-
-        // Continue with standard in-memory processing for small files
-        console.log(`[SmartInvert][${filename}] Using fast in-memory processing`);
-
-        // Helper: Precision Rounding
-        const f = (n: number) => Math.max(0, Math.min(1, n)).toFixed(4);
-        const invert = (n: number) => f(1.0 - n);
-
-        // Helper: Process Text (Strict User Regex)
-        const processText = (text: string) => {
-            let matchCount = 0;
-
-            // 1. Invert RGB (rg, RG)
-            let modified = text.replace(/(\d+(?:\.\d+)?)([\s\0]+)(\d+(?:\.\d+)?)([\s\0]+)(\d+(?:\.\d+)?)([\s\0]+)(rg|RG)/g,
-                (match, r, s1, g, s2, b, s3, op) => {
-                    matchCount++;
-                    const result = `${invert(parseFloat(r))}${s1}${invert(parseFloat(g))}${s2}${invert(parseFloat(b))}${s3}${op}`;
-                    if (matchCount <= 3) {
-                        console.log(`[SmartInvert][${filename}]   RGB match #${matchCount}: "${match}" -> "${result}"`);
-                    }
-                    return result;
-                }
-            );
-
-            // 2. Invert Grayscale (g, G)
-            let grayMatches = 0;
-            modified = modified.replace(/(\d+(?:\.\d+)?)([\s\0]+)(g|G)/g,
-                (match, v, s1, op) => {
-                    grayMatches++;
-                    const result = `${invert(parseFloat(v))}${s1}${op}`;
-                    if (grayMatches <= 3) {
-                        console.log(`[SmartInvert][${filename}]   Gray match #${grayMatches}: "${match}" -> "${result}"`);
-                    }
-                    return result;
-                }
-            );
-
-            // 3. CMYK
-            modified = modified.replace(/(\d+(?:\.\d+)?)([\s\0]+)(\d+(?:\.\d+)?)([\s\0]+)(\d+(?:\.\d+)?)([\s\0]+)(\d+(?:\.\d+)?)([\s\0]+)(k|K)/g,
-                (match, c, s1, m, s2, y, s3, k, s4, op) => {
-                    matchCount++;
-                    return `${c}${s1}${m}${s2}${y}${s3}${invert(parseFloat(k))}${s4}${op}`;
-                }
-            );
-
-            // 4. SC / SCN (General)
-            modified = modified.replace(/(\d+(?:\.\d+)?)([\s\0]+)(\d+(?:\.\d+)?)([\s\0]+)(\d+(?:\.\d+)?)([\s\0]+)(sc|scn|SC|SCN)/g,
-                (match, r, s1, g, s2, b, s3, op) => {
-                    matchCount++;
-                    return `${invert(parseFloat(r))}${s1}${invert(parseFloat(g))}${s2}${invert(parseFloat(b))}${s3}${op}`;
-                }
-            );
-
-            console.log(`[SmartInvert][${filename}]   Total color operators replaced: ${matchCount + grayMatches}`);
-            return modified;
-        };
-
-        const getRawDecompressedBytes = (stream: any, pageNum: number): Uint8Array | null => {
-            try {
-                if (!stream) return null;
-                let bytes = stream.getContents();
-                if (!bytes || bytes.length === 0) return null;
-
-                const filter = stream.dict.get(PDFName.of('Filter'));
-                let isFlate = false;
-
-                if (filter) {
-                    if (filter.toString() === '/FlateDecode') isFlate = true;
-                    else if (Array.isArray(filter) && filter.find((f: any) => f.toString() === '/FlateDecode')) isFlate = true;
-                }
-                if (!isFlate && bytes.length > 2 && bytes[0] === 0x78) isFlate = true;
-
-                if (isFlate) {
-                    try {
-                        const decompressed = pako.inflate(bytes);
-                        console.log(`[SmartInvert][${filename}] Page ${pageNum}: Decompressed ${bytes.length} -> ${decompressed.length} bytes`);
-                        return decompressed;
-                    } catch (inflateError) {
-                        console.error(`[SmartInvert][${filename}] Page ${pageNum}: Decompression FAILED:`, inflateError);
-                        // Return raw bytes as fallback
-                        console.warn(`[SmartInvert][${filename}] Page ${pageNum}: Using raw bytes (uncompressed fallback)`);
-                        return bytes;
-                    }
-                }
-                console.log(`[SmartInvert][${filename}] Page ${pageNum}: Stream not compressed (${bytes.length} bytes)`);
-                return bytes;
-            } catch (error) {
-                console.error(`[SmartInvert][${filename}] Page ${pageNum}: Stream access failed:`, error);
-                return null;
-            }
-        };
-
-        for (let i = 0; i < pages.length; i++) {
-            // Yield logic: Force UI update every page
-            await new Promise(resolve => setTimeout(resolve, 10));
-
-            try {
-                // Progress callback (0-90% range for processing, last 10% for saving)
-                if (onProgress) {
-                    const percent = Math.round(((i / pages.length) * 0.9) * pages.length); // Scaled to current item count effectively
-                    // Simpler: Map 0..N to 0..90
-                    const progress = Math.round((i / pages.length) * 90);
-                    onProgress(progress, 100); // Send as percent
-                }
-
-                console.log(`[SmartInvert][${filename}] --- Processing Page ${i + 1}/${pages.length} ---`);
-                const page = pages[i];
-
-                // 0. Cleanup
-                page.node.delete(PDFName.of('Group'));
-
-                // 1. Collect Content Streams - FIXED ACCESS METHOD
-                const contentsRef = page.node.get(PDFName.of('Contents'));
-
-                // ... (keep existing stream processing logic)
-                // We need to keep the variable definitions inside the loop intact
-                // Re-implementing the inner loop logic here to avoid deep nesting replacement issues
-
-                if (!contentsRef) {
+        // Literal string (...)
+        if (c === 40) {
+            numStack.length = 0;
+            let depth = 1;
+            i++;
+            while (i < len && depth > 0) {
+                const ch = text.charCodeAt(i);
+                if (ch === 92) {
+                    i += 2;
                     continue;
                 }
+                if (ch === 40) depth++;
+                else if (ch === 41) depth--;
+                i++;
+            }
+            continue;
+        }
 
-                let streams: any[] = [];
-                const contents = pdfDoc.context.lookup(contentsRef);
-                if (!contents) continue;
+        // Hex string <...> or Dict <<...>>
+        if (c === 60) {
+            numStack.length = 0;
+            if (i + 1 < len && text.charCodeAt(i + 1) === 60) {
+                i += 2;
+            } else {
+                i++;
+                while (i < len && text.charCodeAt(i) !== 62) i++;
+                if (i < len) i++;
+            }
+            continue;
+        }
 
-                if (contents instanceof PDFArray || Array.isArray(contents)) {
-                    const arr = contents as any;
-                    streams = arr.asArray();
-                } else if ((contents as any).dict || (contents as any).getContents) {
-                    streams = [contents];
-                } else {
-                    streams = [contents];
-                }
+        if (c === 62) {
+            numStack.length = 0;
+            i += i + 1 < len && text.charCodeAt(i + 1) === 62 ? 2 : 1;
+            continue;
+        }
 
-                let fullText = '';
-                let hasContent = false;
+        if (c === 91 || c === 93 || c === 123 || c === 125) {
+            numStack.length = 0;
+            i++;
+            continue;
+        }
 
-                for (let j = 0; j < streams.length; j++) {
-                    let stream = streams[j];
-                    const streamType = stream.constructor.name;
+        // Name /...
+        if (c === 47) {
+            numStack.length = 0;
+            i++;
+            while (i < len && !isWhitespace(text.charCodeAt(i)) && !isDelimiter(text.charCodeAt(i))) {
+                i++;
+            }
+            continue;
+        }
 
-                    if (streamType !== 'PDFStream' && streamType !== 'PDFRawStream') {
-                        stream = pdfDoc.context.lookup(stream);
-                    }
+        // Regular token (number or operator)
+        const start = i;
+        while (i < len && !isWhitespace(text.charCodeAt(i)) && !isDelimiter(text.charCodeAt(i))) {
+            i++;
+        }
+        const tok = text.slice(start, i);
 
-                    if (!stream) continue;
-
-                    const bytes = getRawDecompressedBytes(stream, i + 1);
-                    if (bytes) {
-                        const text = uint8ArrayToBinaryString(bytes);
-                        fullText += text + '\n';
-                        hasContent = true;
-                    }
-                }
-
-                if (!hasContent) continue;
-
-                // 2. Apply Inversion
-                const invertedText = processText(fullText);
-
-                // 3. Prepend Background
-                const { width, height } = page.getSize();
-                const bgCmd = `q 0 0 0 rg 0 0 0 RG 0 0 0 sc 0 0 0 SC 0 0 ${width.toFixed(2)} ${height.toFixed(2)} re f Q\n1 1 1 rg 1 1 1 RG 1 1 1 sc 1 1 1 SC\n`;
-                const finalText = bgCmd + invertedText;
-
-                // 4. Create UNCOMPRESSED Stream
-                const finalBytes = binaryStringToUint8Array(finalText);
-                const newStreamDict = pdfDoc.context.obj({
-                    Length: finalBytes.length,
-                });
-                const newStream = pdfDoc.context.stream(finalBytes, newStreamDict as any);
-                const newStreamRef = pdfDoc.context.register(newStream);
-
-                // 5. Replace Page Contents
-                page.node.set(PDFName.of('Contents'), newStreamRef);
-
-                // 6. XObject Processing
-                const resources = page.node.Resources();
-                if (resources) {
-                    const xObjects = resources.get(PDFName.of('XObject'));
-                    if (xObjects instanceof PDFDict) {
-                        const xObjectKeys = xObjects.keys();
-                        for (const key of xObjectKeys) {
-                            const xRef = xObjects.get(key);
-                            const xObj = pdfDoc.context.lookup(xRef) as any;
-                            if (xObj && xObj.dict) {
-                                const subtype = xObj.dict.get(PDFName.of('Subtype'));
-                                if (subtype && subtype.toString() === '/Form') {
-                                    const xBytes = getRawDecompressedBytes(xObj, i + 1);
-                                    if (xBytes) {
-                                        const xStr = uint8ArrayToBinaryString(xBytes);
-                                        const xInverted = processText(xStr);
-                                        const xInvertedBytes = binaryStringToUint8Array(xInverted);
-                                        const newDict = xObj.dict.clone();
-                                        newDict.delete(PDFName.of('Filter'));
-                                        newDict.delete(PDFName.of('DecodeParms'));
-                                        newDict.set(PDFName.of('Length'), pdfDoc.context.obj(xInvertedBytes.length));
-                                        const newXStream = pdfDoc.context.stream(xInvertedBytes, newDict);
-                                        const newXRef = pdfDoc.context.register(newXStream);
-                                        xObjects.set(key, newXRef);
-                                    }
-                                } else if (subtype && subtype.toString() === '/Image') {
-                                    if (invertImages) {
-                                        setInvertedDecodeArray(xObj, pdfDoc.context);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            } catch (pageError) {
-                console.error(`[SmartInvert][${filename}] Error on page ${i + 1}/${pages.length}:`, pageError);
+        // Check numeric
+        const first = tok.charCodeAt(0);
+        const maybeNum =
+            (first >= 48 && first <= 57) ||
+            first === 46 ||
+            first === 45 ||
+            first === 43;
+        if (maybeNum) {
+            const parsed = Number(tok);
+            if (!Number.isNaN(parsed)) {
+                numStack.push({ start, end: i, val: parsed });
+                if (numStack.length > 8) numStack.shift();
                 continue;
             }
         }
 
-        console.log('[SmartInvert] Saving modified PDF...');
-        if (onProgress) onProgress(95, 100); // Saving start
+        // Color operators
+        if ((tok === 'rg' || tok === 'RG') && numStack.length >= 3) {
+            const b = numStack[numStack.length - 1];
+            const g = numStack[numStack.length - 2];
+            const r = numStack[numStack.length - 3];
+            out.push(
+                text.slice(lastEmit, r.start),
+                `${invertNum(r.val)} ${invertNum(g.val)} ${invertNum(b.val)} ${tok}`
+            );
+            lastEmit = i;
+            changed = true;
+            numStack.length = 0;
+            continue;
+        }
 
-        // Allow UI update before heavy save
-        await new Promise(resolve => setTimeout(resolve, 50));
+        if ((tok === 'g' || tok === 'G') && numStack.length >= 1) {
+            const v = numStack[numStack.length - 1];
+            out.push(text.slice(lastEmit, v.start), `${invertNum(v.val)} ${tok}`);
+            lastEmit = i;
+            changed = true;
+            numStack.length = 0;
+            continue;
+        }
 
-        const base64 = await pdfDoc.saveAsBase64();
-        const safeFilename = outputFilename.replace(/[^a-zA-Z0-9_.-]/g, '_');
-        const finalUri = FileSystem.documentDirectory + safeFilename;
+        if ((tok === 'k' || tok === 'K') && numStack.length >= 4) {
+            const k = numStack[numStack.length - 1];
+            const y = numStack[numStack.length - 2];
+            const m = numStack[numStack.length - 3];
+            const cy = numStack[numStack.length - 4];
+            out.push(
+                text.slice(lastEmit, cy.start),
+                `${clamp01(cy.val).toFixed(4)} ${clamp01(m.val).toFixed(4)} ${clamp01(y.val).toFixed(4)} ${invertNum(k.val)} ${tok}`
+            );
+            lastEmit = i;
+            changed = true;
+            numStack.length = 0;
+            continue;
+        }
 
-        await FileSystem.writeAsStringAsync(finalUri, base64, {
-            encoding: 'base64',
-        });
+        if (tok === 'sc' || tok === 'SC' || tok === 'scn' || tok === 'SCN') {
+            if (numStack.length === 1) {
+                const v = numStack[0];
+                out.push(text.slice(lastEmit, v.start), `${invertNum(v.val)} ${tok}`);
+                lastEmit = i;
+                changed = true;
+            } else if (numStack.length === 3) {
+                const [r, g, b] = numStack;
+                out.push(
+                    text.slice(lastEmit, r.start),
+                    `${invertNum(r.val)} ${invertNum(g.val)} ${invertNum(b.val)} ${tok}`
+                );
+                lastEmit = i;
+                changed = true;
+            } else if (numStack.length === 4) {
+                const [cy, m, y, k] = numStack;
+                out.push(
+                    text.slice(lastEmit, cy.start),
+                    `${clamp01(cy.val).toFixed(4)} ${clamp01(m.val).toFixed(4)} ${clamp01(y.val).toFixed(4)} ${invertNum(k.val)} ${tok}`
+                );
+                lastEmit = i;
+                changed = true;
+            }
+            numStack.length = 0;
+            continue;
+        }
 
-        if (onProgress) onProgress(100, 100); // Done
+        // Inline image BI ... ID ... EI skip
+        if (tok === 'ID') {
+            numStack.length = 0;
+            const eiIdx = text.indexOf('EI', i);
+            if (eiIdx !== -1) i = eiIdx + 2;
+            continue;
+        }
 
-        console.log(`[SmartInvert][${filename}] ========== SUCCESS (Saved to: ${finalUri}) ==========`);
-        return {
-            success: true,
-            uri: finalUri
-        };
+        numStack.length = 0;
+    }
 
-    } catch (error) {
-        console.error(`[SmartInvert][${filename}] ========== FAILED ==========`);
-        console.error(`[SmartInvert][${filename}] Error:`, error);
-        return {
-            success: false,
-            error: (error as Error).message || 'Unknown error',
-            errorType: 'unknown'
-        };
+    if (!changed) return { text, changed: false };
+    out.push(text.slice(lastEmit));
+    return { text: out.join(''), changed: true };
+};
+
+const getStreamFilterNames = (dict: PDFDict): string[] => {
+    const filter = dict.get(PDFName.of('Filter'));
+    if (!filter) return [];
+    if (filter instanceof PDFArray) {
+        return filter.asArray().map((f) => f.toString());
+    }
+    return [filter.toString()];
+};
+
+const getRawDecompressedBytes = (stream: any): Uint8Array | null => {
+    try {
+        if (!stream || !stream.getContents) return null;
+        const bytes: Uint8Array = stream.getContents();
+        if (!bytes || bytes.length === 0) return null;
+
+        const filters = stream.dict ? getStreamFilterNames(stream.dict) : [];
+        if (filters.length === 0) {
+            if (bytes.length > 2 && bytes[0] === 0x78) {
+                try {
+                    return pako.inflate(bytes);
+                } catch {
+                    return bytes;
+                }
+            }
+            return bytes;
+        }
+        if (filters.length === 1 && filters[0] === '/FlateDecode') {
+            try {
+                return pako.inflate(bytes);
+            } catch {
+                return null;
+            }
+        }
+        return null; // Unsupported filter chain: skip safely
+    } catch {
+        return null;
     }
 };
+
+const setInvertedDecodeArray = (imageStream: any, context: any) => {
+    try {
+        const dict = imageStream.dict;
+        if (!dict) return;
+
+        // Skip /ImageMask
+        const imageMask = dict.get(PDFName.of('ImageMask'));
+        if (imageMask && imageMask.toString() === 'true') return;
+
+        const csRaw = dict.get(PDFName.of('ColorSpace'));
+        const csObj = csRaw ? context.lookup(csRaw) : null;
+        let numComponents = 3;
+
+        if (csObj instanceof PDFArray) {
+            const csType = csObj.get(0)?.toString();
+            if (csType === '/Indexed') return; // Do not corrupt palette indices
+            if (csType === '/ICCBased') {
+                const profile = context.lookup(csObj.get(1)) as any;
+                const nVal = profile?.dict?.get(PDFName.of('N'));
+                numComponents = nVal?.asNumber ? nVal.asNumber() : 3;
+            }
+        } else if (csObj) {
+            const csName = csObj.toString();
+            if (csName === '/DeviceGray') numComponents = 1;
+            else if (csName === '/DeviceCMYK') numComponents = 4;
+        }
+
+        const decodeRaw = dict.get(PDFName.of('Decode'));
+        const decodeObj = decodeRaw ? context.lookup(decodeRaw) : null;
+        const newDecode: number[] = [];
+
+        if (decodeObj instanceof PDFArray) {
+            const arr = decodeObj.asArray();
+            for (let k = 0; k < arr.length; k += 2) {
+                const min = (arr[k] as any)?.asNumber?.() ?? 0;
+                const max = (arr[k + 1] as any)?.asNumber?.() ?? 1;
+                newDecode.push(max, min);
+            }
+        } else {
+            for (let k = 0; k < numComponents; k++) {
+                newDecode.push(1, 0);
+            }
+        }
+
+        if (newDecode.length > 0) {
+            dict.set(PDFName.of('Decode'), context.obj(newDecode));
+        }
+    } catch {
+        // Ignore non-standard image dictionaries
+    }
+};
+
+const processResourcesXObjects = (
+    resources: PDFDict | undefined,
+    pdfDoc: PDFDocument,
+    invertImages: boolean,
+    visitedRefs: Set<string>
+) => {
+    if (!resources) return;
+    const xObjectsRaw = resources.get(PDFName.of('XObject'));
+    const xObjects = xObjectsRaw ? pdfDoc.context.lookup(xObjectsRaw) : null;
+    if (!(xObjects instanceof PDFDict)) return;
+
+    for (const key of xObjects.keys()) {
+        const xRef = xObjects.get(key);
+        const refKey = xRef instanceof PDFRef ? xRef.toString() : null;
+        if (refKey && visitedRefs.has(refKey)) continue;
+        if (refKey) visitedRefs.add(refKey);
+
+        const xObj = pdfDoc.context.lookup(xRef) as any;
+        if (!xObj || !xObj.dict) continue;
+
+        const subtype = xObj.dict.get(PDFName.of('Subtype'))?.toString();
+        if (subtype === '/Form') {
+            const xBytes = getRawDecompressedBytes(xObj);
+            if (xBytes) {
+                const xStr = uint8ArrayToBinaryString(xBytes);
+                const { text: xInverted, changed } = invertContentStreamColors(xStr);
+                if (changed) {
+                    const compressed = pako.deflate(binaryStringToUint8Array(xInverted), {
+                        level: 1,
+                    });
+                    const newDict = xObj.dict.clone();
+                    newDict.set(PDFName.of('Filter'), PDFName.of('FlateDecode'));
+                    newDict.delete(PDFName.of('DecodeParms'));
+                    newDict.set(PDFName.of('Length'), pdfDoc.context.obj(compressed.length));
+                    const newStream = PDFRawStream.of(newDict, compressed);
+                    if (xRef instanceof PDFRef) {
+                        pdfDoc.context.assign(xRef, newStream);
+                    } else {
+                        const newRef = pdfDoc.context.register(newStream);
+                        xObjects.set(key, newRef);
+                    }
+                }
+            }
+            const nestedResRaw = xObj.dict.get(PDFName.of('Resources'));
+            const nestedRes = nestedResRaw ? pdfDoc.context.lookup(nestedResRaw) : null;
+            if (nestedRes instanceof PDFDict) {
+                processResourcesXObjects(nestedRes, pdfDoc, invertImages, visitedRefs);
+            }
+        } else if (subtype === '/Image' && invertImages) {
+            setInvertedDecodeArray(xObj, pdfDoc.context);
+        }
+    }
+};
+
+/**
+ * Smart / Standard Dark Mode PDF Inversion (matches mobile PR #3 + PR #4)
+ */
+export async function invertPdfSmartWeb(
+    file: File,
+    outputFilename: string,
+    invertImages: boolean,
+    onProgress?: ProgressCallback
+): Promise<PdfOperationResult> {
+    try {
+        if (file.size > MAX_FILE_SIZE) {
+            return { success: false, error: 'File exceeds 50MB browser memory limit.' };
+        }
+
+        const arrayBuffer = await file.arrayBuffer();
+        let pdfDoc: PDFDocument;
+        try {
+            pdfDoc = await PDFDocument.load(arrayBuffer);
+        } catch (err) {
+            const msg = (err as Error).message || '';
+            if (msg.toLowerCase().includes('encrypt')) {
+                return {
+                    success: false,
+                    error: 'This PDF is password-protected. Unlock it first.',
+                };
+            }
+            return { success: false, error: 'Failed to load PDF (file may be corrupted).' };
+        }
+
+        const pages = pdfDoc.getPages();
+        const visitedXObjects = new Set<string>();
+        let lastYield = performance.now();
+
+        for (let i = 0; i < pages.length; i++) {
+            const now = performance.now();
+            if (now - lastYield > 45) {
+                onProgress?.(i + 1, pages.length);
+                await new Promise((r) => setTimeout(r, 0));
+                lastYield = performance.now();
+            }
+
+            const page = pages[i];
+            page.node.delete(PDFName.of('Group'));
+
+            const contentsRef = page.node.get(PDFName.of('Contents'));
+            if (!contentsRef) continue;
+
+            const contents = pdfDoc.context.lookup(contentsRef);
+            if (!contents) continue;
+
+            const streamRefs =
+                contents instanceof PDFArray ? contents.asArray() : [contents];
+
+            const parts: string[] = [];
+            for (const ref of streamRefs) {
+                const stream =
+                    ref instanceof PDFRef ? pdfDoc.context.lookup(ref) : ref;
+                const bytes = getRawDecompressedBytes(stream);
+                if (bytes) {
+                    parts.push(uint8ArrayToBinaryString(bytes));
+                }
+            }
+            if (parts.length === 0) continue;
+
+            const { text: invertedText } = invertContentStreamColors(parts.join('\n'));
+
+            // CropBox / MediaBox origin handling
+            const cropBox = page.getCropBox() || page.getMediaBox();
+            const bx = cropBox.x;
+            const by = cropBox.y;
+            const bw = cropBox.width;
+            const bh = cropBox.height;
+
+            const bgCmd = `q 0 0 0 rg 0 0 0 RG ${bx.toFixed(2)} ${by.toFixed(2)} ${bw.toFixed(2)} ${bh.toFixed(2)} re f Q\n1 1 1 rg 1 1 1 RG\n`;
+            const finalRaw = binaryStringToUint8Array(bgCmd + invertedText);
+            const compressed = pako.deflate(finalRaw, { level: 1 });
+
+            const newStreamDict = pdfDoc.context.obj({
+                Filter: PDFName.of('FlateDecode'),
+                Length: compressed.length,
+            });
+            const newStream = PDFRawStream.of(newStreamDict, compressed);
+            const newStreamRef = pdfDoc.context.register(newStream);
+            page.node.set(PDFName.of('Contents'), newStreamRef);
+
+            const resources = page.node.Resources();
+            processResourcesXObjects(resources, pdfDoc, invertImages, visitedXObjects);
+        }
+
+        onProgress?.(pages.length, pages.length);
+        const savedBytes = await pdfDoc.save({
+            useObjectStreams: false,
+            updateFieldAppearances: false,
+        });
+        const blob = new Blob([new Uint8Array(savedBytes)], { type: 'application/pdf' });
+        const url = URL.createObjectURL(blob);
+        return {
+            success: true,
+            blob,
+            url,
+            filename: outputFilename.endsWith('.pdf') ? outputFilename : `${outputFilename}.pdf`,
+        };
+    } catch (error) {
+        console.error('[invertPdfSmartWeb]', error);
+        return { success: false, error: (error as Error).message || 'Conversion failed.' };
+    }
+}
+
+/**
+ * Rasterize Dark Mode (renders each page via pdfjs + Canvas, inverts pixels, embeds JPEG in PDF)
+ */
+export async function rasterizeAndInvertPdfWeb(
+    file: File,
+    outputFilename: string,
+    onProgress?: ProgressCallback,
+    dpi: number = 150
+): Promise<PdfOperationResult> {
+    try {
+        const arrayBuffer = await file.arrayBuffer();
+        const loadingTask = pdfjs.getDocument({ data: new Uint8Array(arrayBuffer) });
+        const pdf = await loadingTask.promise;
+        const total = pdf.numPages;
+
+        const outDoc = await PDFDocument.create();
+        const scale = dpi / 72;
+
+        const canvas = document.createElement('canvas');
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        if (!ctx) throw new Error('Canvas 2D context unavailable');
+
+        for (let pageNum = 1; pageNum <= total; pageNum++) {
+            onProgress?.(pageNum, total);
+            const page = await pdf.getPage(pageNum);
+            const baseViewport = page.getViewport({ scale: 1 });
+            const viewport = page.getViewport({ scale });
+
+            canvas.width = Math.max(1, Math.round(viewport.width));
+            canvas.height = Math.max(1, Math.round(viewport.height));
+
+            ctx.fillStyle = '#FFFFFF';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            await page.render({ canvasContext: ctx, viewport, canvas } as any).promise;
+
+            // In-place pixel RGB inversion
+            const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+            const d = imgData.data;
+            for (let p = 0; p < d.length; p += 4) {
+                d[p] = 255 - d[p];
+                d[p + 1] = 255 - d[p + 1];
+                d[p + 2] = 255 - d[p + 2];
+            }
+            ctx.putImageData(imgData, 0, 0);
+
+            const jpegBlob = await new Promise<Blob>((resolve, reject) => {
+                canvas.toBlob(
+                    (b) => (b ? resolve(b) : reject(new Error('JPEG encoding failed'))),
+                    'image/jpeg',
+                    0.85
+                );
+            });
+            const jpegBytes = new Uint8Array(await jpegBlob.arrayBuffer());
+            const embedded = await outDoc.embedJpg(jpegBytes);
+            const outPage = outDoc.addPage([baseViewport.width, baseViewport.height]);
+            outPage.drawImage(embedded, {
+                x: 0,
+                y: 0,
+                width: baseViewport.width,
+                height: baseViewport.height,
+            });
+            page.cleanup();
+        }
+
+        await pdf.destroy();
+        const savedBytes = await outDoc.save({ useObjectStreams: false });
+        const blob = new Blob([new Uint8Array(savedBytes)], { type: 'application/pdf' });
+        const url = URL.createObjectURL(blob);
+        return {
+            success: true,
+            blob,
+            url,
+            filename: outputFilename.endsWith('.pdf') ? outputFilename : `${outputFilename}.pdf`,
+        };
+    } catch (error) {
+        console.error('[rasterizeAndInvertPdfWeb]', error);
+        return { success: false, error: (error as Error).message || 'Rasterization failed.' };
+    }
+}
+
+/**
+ * Render PDF page thumbnails for visual selection (Split / PDF-to-Image)
+ */
+export async function renderPdfThumbnailsWeb(
+    file: File,
+    onPageThumb: (pageIndex: number, dataUrl: string, totalPages: number) => void,
+    maxPages: number = 60
+): Promise<number> {
+    const arrayBuffer = await file.arrayBuffer();
+    const loadingTask = pdfjs.getDocument({ data: new Uint8Array(arrayBuffer) });
+    const pdf = await loadingTask.promise;
+    const total = pdf.numPages;
+    const limit = Math.min(total, maxPages);
+
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+
+    if (ctx) {
+        for (let pageNum = 1; pageNum <= limit; pageNum++) {
+            const page = await pdf.getPage(pageNum);
+            const baseViewport = page.getViewport({ scale: 1 });
+            const targetWidth = 220;
+            const scale = targetWidth / baseViewport.width;
+            const viewport = page.getViewport({ scale });
+
+            canvas.width = Math.max(1, Math.round(viewport.width));
+            canvas.height = Math.max(1, Math.round(viewport.height));
+            ctx.fillStyle = '#FFFFFF';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            await page.render({ canvasContext: ctx, viewport, canvas } as any).promise;
+            const dataUrl = canvas.toDataURL('image/jpeg', 0.72);
+            onPageThumb(pageNum - 1, dataUrl, total);
+            page.cleanup();
+        }
+    }
+
+    await pdf.destroy();
+    return total;
+}
+
+/**
+ * Render a single high-res page preview for modal inspection
+ */
+export async function renderSinglePagePreviewWeb(
+    file: File,
+    pageNum: number
+): Promise<string> {
+    const arrayBuffer = await file.arrayBuffer();
+    const loadingTask = pdfjs.getDocument({ data: new Uint8Array(arrayBuffer) });
+    const pdf = await loadingTask.promise;
+    const page = await pdf.getPage(pageNum);
+    const baseViewport = page.getViewport({ scale: 1 });
+    const scale = Math.min(2.0, 1100 / baseViewport.width);
+    const viewport = page.getViewport({ scale });
+
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Canvas unavailable');
+    canvas.width = Math.max(1, Math.round(viewport.width));
+    canvas.height = Math.max(1, Math.round(viewport.height));
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    await page.render({ canvasContext: ctx, viewport, canvas } as any).promise;
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.9);
+    page.cleanup();
+    await pdf.destroy();
+    return dataUrl;
+}
+
+/**
+ * PDF to Image Export (JPEG / PNG / WebP + DPI 100/150/200/300 + Quality 10-100%)
+ */
+export async function convertPdfToImagesWeb(
+    file: File,
+    pages: number[],
+    format: ImageExportFormat,
+    quality: number,
+    outputPrefix: string,
+    dpi: ImageExportDpi,
+    onProgress?: ProgressCallback
+): Promise<ImageExportResult> {
+    try {
+        const arrayBuffer = await file.arrayBuffer();
+        const loadingTask = pdfjs.getDocument({ data: new Uint8Array(arrayBuffer) });
+        const pdf = await loadingTask.promise;
+
+        const scale = dpi / 72;
+        const mimeType =
+            format === 'png'
+                ? 'image/png'
+                : format === 'webp'
+                  ? 'image/webp'
+                  : 'image/jpeg';
+        const ext = format === 'jpeg' ? 'jpg' : format;
+        const cleanPrefix = (outputPrefix || 'page').replace(/\.(pdf|jpe?g|png|webp)$/i, '');
+        const normalizedQuality = Math.max(0.1, Math.min(1.0, quality / 100));
+
+        const canvas = document.createElement('canvas');
+        const ctx = canvas.getContext('2d');
+        if (!ctx) throw new Error('Canvas 2D context unavailable');
+
+        const images: GeneratedWebImageItem[] = [];
+
+        for (let idx = 0; idx < pages.length; idx++) {
+            const pageNum = pages[idx];
+            onProgress?.(idx + 1, pages.length);
+
+            const page = await pdf.getPage(pageNum);
+            const viewport = page.getViewport({ scale });
+
+            canvas.width = Math.max(1, Math.round(viewport.width));
+            canvas.height = Math.max(1, Math.round(viewport.height));
+
+            ctx.fillStyle = '#FFFFFF';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            await page.render({ canvasContext: ctx, viewport, canvas } as any).promise;
+
+            const blob = await new Promise<Blob>((resolve, reject) => {
+                canvas.toBlob(
+                    (b) => (b ? resolve(b) : reject(new Error('Image export failed'))),
+                    mimeType,
+                    format === 'png' ? undefined : normalizedQuality
+                );
+            });
+
+            images.push({
+                filename: `${cleanPrefix}_p${pageNum}.${ext}`,
+                pageNumber: pageNum,
+                width: canvas.width,
+                height: canvas.height,
+                mimeType,
+                blob,
+                url: URL.createObjectURL(blob),
+            });
+
+            page.cleanup();
+        }
+
+        await pdf.destroy();
+        return { success: true, images };
+    } catch (error) {
+        console.error('[convertPdfToImagesWeb]', error);
+        return { success: false, error: (error as Error).message || 'Image conversion failed.' };
+    }
+}
+
+/**
+ * Merge multiple PDFs
+ */
+export async function mergePdfsWeb(
+    files: File[],
+    outputFilename: string,
+    onProgress?: ProgressCallback
+): Promise<PdfOperationResult> {
+    try {
+        const merged = await PDFDocument.create();
+        for (let i = 0; i < files.length; i++) {
+            onProgress?.(i + 1, files.length);
+            const bytes = await files[i].arrayBuffer();
+            const doc = await PDFDocument.load(bytes);
+            const copied = await merged.copyPages(doc, doc.getPageIndices());
+            copied.forEach((p) => merged.addPage(p));
+        }
+        const saved = await merged.save({ useObjectStreams: false });
+        const blob = new Blob([new Uint8Array(saved)], { type: 'application/pdf' });
+        return {
+            success: true,
+            blob,
+            url: URL.createObjectURL(blob),
+            filename: outputFilename.endsWith('.pdf') ? outputFilename : `${outputFilename}.pdf`,
+        };
+    } catch (error) {
+        return { success: false, error: (error as Error).message || 'Merge failed.' };
+    }
+}
+
+/**
+ * Extract selected pages (1-based page numbers)
+ */
+export async function splitPdfWeb(
+    file: File,
+    selectedPages: number[],
+    outputFilename: string
+): Promise<PdfOperationResult> {
+    try {
+        const bytes = await file.arrayBuffer();
+        const srcDoc = await PDFDocument.load(bytes);
+        const total = srcDoc.getPageCount();
+        const indices = selectedPages
+            .map((p) => p - 1)
+            .filter((idx) => idx >= 0 && idx < total);
+
+        if (indices.length === 0) {
+            return { success: false, error: 'No valid pages selected.' };
+        }
+
+        const outDoc = await PDFDocument.create();
+        const copied = await outDoc.copyPages(srcDoc, indices);
+        copied.forEach((p) => outDoc.addPage(p));
+
+        const saved = await outDoc.save({ useObjectStreams: false });
+        const blob = new Blob([new Uint8Array(saved)], { type: 'application/pdf' });
+        return {
+            success: true,
+            blob,
+            url: URL.createObjectURL(blob),
+            filename: outputFilename.endsWith('.pdf') ? outputFilename : `${outputFilename}.pdf`,
+        };
+    } catch (error) {
+        return { success: false, error: (error as Error).message || 'Page extraction failed.' };
+    }
+}
+
+/**
+ * Rotate all pages by 90 / 180 / 270 degrees
+ */
+export async function rotatePdfWeb(
+    file: File,
+    angle: 90 | 180 | 270,
+    outputFilename: string
+): Promise<PdfOperationResult> {
+    try {
+        const bytes = await file.arrayBuffer();
+        const doc = await PDFDocument.load(bytes);
+        for (const page of doc.getPages()) {
+            const current = page.getRotation().angle;
+            page.setRotation(degrees((current + angle) % 360));
+        }
+        const saved = await doc.save({ useObjectStreams: false });
+        const blob = new Blob([new Uint8Array(saved)], { type: 'application/pdf' });
+        return {
+            success: true,
+            blob,
+            url: URL.createObjectURL(blob),
+            filename: outputFilename.endsWith('.pdf') ? outputFilename : `${outputFilename}.pdf`,
+        };
+    } catch (error) {
+        return { success: false, error: (error as Error).message || 'Rotation failed.' };
+    }
+}
+
+/**
+ * Unlock / Decrypt password-protected PDF
+ */
+export async function unlockPdfWeb(
+    file: File,
+    password: string,
+    outputFilename: string
+): Promise<PdfOperationResult> {
+    try {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const decrypted = await fullDecryptPDF(bytes, password);
+        const blob = new Blob([new Uint8Array(decrypted)], { type: 'application/pdf' });
+        return {
+            success: true,
+            blob,
+            url: URL.createObjectURL(blob),
+            filename: outputFilename.endsWith('.pdf') ? outputFilename : `${outputFilename}.pdf`,
+        };
+    } catch (error) {
+        return {
+            success: false,
+            error: (error as Error).message || 'Failed to unlock PDF. Check the password.',
+        };
+    }
+}
+
+/**
+ * Protect / Encrypt PDF with password
+ */
+export async function protectPdfWeb(
+    file: File,
+    password: string,
+    outputFilename: string
+): Promise<PdfOperationResult> {
+    try {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const encrypted = await encryptPDF(bytes, password);
+        const blob = new Blob([new Uint8Array(encrypted)], { type: 'application/pdf' });
+        return {
+            success: true,
+            blob,
+            url: URL.createObjectURL(blob),
+            filename: outputFilename.endsWith('.pdf') ? outputFilename : `${outputFilename}.pdf`,
+        };
+    } catch (error) {
+        return {
+            success: false,
+            error: (error as Error).message || 'Failed to protect PDF.',
+        };
+    }
+}

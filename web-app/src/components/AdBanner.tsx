@@ -12,7 +12,7 @@ interface AdBannerProps {
 const AdBanner = ({ slot, format = 'auto', style, className, responsive = true }: AdBannerProps) => {
     useEffect(() => {
         try {
-            // @ts-ignore
+            // @ts-expect-error adsbygoogle is injected globally by AdSense script
             (window.adsbygoogle = window.adsbygoogle || []).push({});
         } catch (e) {
             console.error('AdSense error:', e);
