@@ -1,4 +1,4 @@
-const CACHE_NAME = 'pdf-dark-mode-v20-mobile-fix';
+const CACHE_NAME = 'pdf-dark-mode-v21-swiss-bento';
 
 self.addEventListener('install', (event) => {
     self.skipWaiting();
