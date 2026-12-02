@@ -26,6 +26,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import {
     convertPdfToImages,
+    ImageExportDpi,
     ImageExportFormat,
     invertPdfColors,
     invertPdfSmart,
@@ -133,6 +134,7 @@ export default function ToolScreen() {
     // PDF to Image options
     const [imageFormat, setImageFormat] = useState<ImageExportFormat>('jpeg');
     const [imageQuality, setImageQuality] = useState<number>(85);
+    const [imageDpi, setImageDpi] = useState<ImageExportDpi>(200);
 
     // Split / Page selection state
     const [totalPages, setTotalPages] = useState<number>(0);
@@ -376,7 +378,8 @@ export default function ToolScreen() {
                         imageFormat,
                         imageQuality,
                         outputFilename || firstFile.name,
-                        progressCb
+                        progressCb,
+                        imageDpi
                     );
 
                     if (imgResult.success && imgResult.images && imgResult.images.length > 0) {
@@ -776,6 +779,58 @@ export default function ToolScreen() {
                                                         : imageFormat === 'png'
                                                             ? t('imageFormatPngHint')
                                                             : t('imageFormatWebpHint')}
+                                                </Text>
+                                            </View>
+
+                                            <View style={styles.optionBlock}>
+                                                <View style={styles.qualityHeaderRow}>
+                                                    <Text style={[styles.optionHeading, { marginBottom: 0 }]}>{t('imageResolutionLabel')}</Text>
+                                                    <View style={styles.qualityValuePill}>
+                                                        <Text style={styles.qualityValueText}>
+                                                            {imageDpi} DPI
+                                                        </Text>
+                                                    </View>
+                                                </View>
+                                                <View style={styles.segmentedControl}>
+                                                    {([
+                                                        { label: `${t('dpiLow')}\n100`, value: 100 as ImageExportDpi },
+                                                        { label: `${t('dpiStandard')}\n150`, value: 150 as ImageExportDpi },
+                                                        { label: `${t('dpiHigh')}\n200`, value: 200 as ImageExportDpi },
+                                                        { label: `${t('dpiPrint')}\n300`, value: 300 as ImageExportDpi },
+                                                    ]).map((preset) => (
+                                                        <TouchableOpacity
+                                                            key={preset.value}
+                                                            style={[
+                                                                styles.segmentItem,
+                                                                imageDpi === preset.value &&
+                                                                    styles.segmentItemActive,
+                                                            ]}
+                                                            onPress={() => setImageDpi(preset.value)}
+                                                            activeOpacity={0.8}
+                                                        >
+                                                            <Text
+                                                                style={[
+                                                                    styles.presetText,
+                                                                    { textAlign: 'center' },
+                                                                    imageDpi === preset.value && {
+                                                                        color: '#00B894',
+                                                                        fontWeight: '700',
+                                                                    },
+                                                                ]}
+                                                            >
+                                                                {preset.label}
+                                                            </Text>
+                                                        </TouchableOpacity>
+                                                    ))}
+                                                </View>
+                                                <Text style={styles.fieldHint}>
+                                                    {imageDpi === 100
+                                                        ? t('dpiHint100')
+                                                        : imageDpi === 150
+                                                            ? t('dpiHint150')
+                                                            : imageDpi === 200
+                                                                ? t('dpiHint200')
+                                                                : t('dpiHint300')}
                                                 </Text>
                                             </View>
 

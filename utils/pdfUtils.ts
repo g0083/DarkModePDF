@@ -5,6 +5,7 @@ import { fullDecryptPDF } from './customPdfDecrypt';
 import { encryptPDF } from '@pdfsmaller/pdf-encrypt';
 
 import { manipulateAsync, SaveFormat } from 'expo-image-manipulator';
+import { NativeModules } from 'react-native';
 import PdfThumbnail from 'react-native-pdf-thumbnail';
 
 // Types for robust error handling
@@ -969,6 +970,17 @@ export const rotatePdf = async (
 // ==========================================
 
 export type ImageExportFormat = 'jpeg' | 'png' | 'webp';
+export type ImageExportDpi = 100 | 150 | 200 | 300;
+
+interface NativePdfPageRenderer {
+    renderPage: (
+        filePath: string,
+        page: number,
+        dpi: number,
+        format: ImageExportFormat,
+        quality: number
+    ) => Promise<{ uri: string; width: number; height: number }>;
+}
 
 export type GeneratedImageItem = {
     pageNumber: number;
@@ -1013,7 +1025,8 @@ export const convertPdfToImages = async (
     format: ImageExportFormat,
     quality: number,
     baseFilename: string,
-    onProgress?: ProgressCallback
+    onProgress?: ProgressCallback,
+    dpi: number = 200
 ): Promise<PDFToImagesResult> => {
     try {
         if (!pageNumbers || pageNumbers.length === 0) {
@@ -1046,30 +1059,50 @@ export const convertPdfToImages = async (
                 onProgress(i + 1, sortedPages.length);
             }
 
-            // Render PDF page natively via PdfThumbnail (0-indexed page)
-            const renderQuality = format === 'jpeg' ? clampedQuality : 100;
-            const thumb = await PdfThumbnail.generate(uri, pageNum - 1, renderQuality);
-
             const filename = `${cleanBase}_p${pageNum}.${meta.ext}`;
             const finalUri = `${outputDir}${filename}`;
 
-            let width = thumb.width;
-            let height = thumb.height;
+            let width = 0;
+            let height = 0;
 
-            if (format === 'jpeg') {
-                await FileSystem.copyAsync({ from: thumb.uri, to: finalUri });
-                FileSystem.deleteAsync(thumb.uri, { idempotent: true }).catch(() => {});
+            const nativeRenderer = NativeModules.PdfPageRenderer as NativePdfPageRenderer | undefined;
+            const clampedDpi = Math.min(600, Math.max(72, Math.round(dpi)));
+
+            if (nativeRenderer?.renderPage) {
+                // High-resolution direct native render at requested DPI and format (no double-JPEG loss)
+                const rendered = await nativeRenderer.renderPage(
+                    uri,
+                    pageNum - 1,
+                    clampedDpi,
+                    format,
+                    clampedQuality
+                );
+                width = rendered.width;
+                height = rendered.height;
+                await FileSystem.copyAsync({ from: rendered.uri, to: finalUri });
+                FileSystem.deleteAsync(rendered.uri, { idempotent: true }).catch(() => {});
             } else {
-                const manipulated = await manipulateAsync(thumb.uri, [], {
-                    format: meta.saveFormat,
-                    compress: format === 'png' ? 1 : clampedQuality / 100,
-                });
-                width = manipulated.width;
-                height = manipulated.height;
+                // Fallback when native high-DPI renderer is unavailable
+                const renderQuality = format === 'jpeg' ? clampedQuality : 100;
+                const thumb = await PdfThumbnail.generate(uri, pageNum - 1, renderQuality);
+                width = thumb.width;
+                height = thumb.height;
 
-                await FileSystem.copyAsync({ from: manipulated.uri, to: finalUri });
-                FileSystem.deleteAsync(thumb.uri, { idempotent: true }).catch(() => {});
-                FileSystem.deleteAsync(manipulated.uri, { idempotent: true }).catch(() => {});
+                if (format === 'jpeg') {
+                    await FileSystem.copyAsync({ from: thumb.uri, to: finalUri });
+                    FileSystem.deleteAsync(thumb.uri, { idempotent: true }).catch(() => {});
+                } else {
+                    const manipulated = await manipulateAsync(thumb.uri, [], {
+                        format: meta.saveFormat,
+                        compress: format === 'png' ? 1 : clampedQuality / 100,
+                    });
+                    width = manipulated.width;
+                    height = manipulated.height;
+
+                    await FileSystem.copyAsync({ from: manipulated.uri, to: finalUri });
+                    FileSystem.deleteAsync(thumb.uri, { idempotent: true }).catch(() => {});
+                    FileSystem.deleteAsync(manipulated.uri, { idempotent: true }).catch(() => {});
+                }
             }
 
             images.push({
