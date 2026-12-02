@@ -31,6 +31,10 @@ export type ProgressCallback = (currentPage: number, totalPages: number) => void
 
 // Constants
 const MAX_FILE_SIZE = 30 * 1024 * 1024; // 30MB limit to prevent memory crashes
+const PROGRESS_THROTTLE_MS = 50;
+
+// Helper: Yield back to UI thread without fixed delay overhead
+const yieldToUi = (): Promise<void> => new Promise(resolve => setTimeout(resolve, 0));
 
 // Helper: Check if PDF is encrypted
 const checkEncryption = async (pdfDoc: PDFDocument): Promise<boolean> => {
@@ -84,12 +88,12 @@ const checkEncryption = async (pdfDoc: PDFDocument): Promise<boolean> => {
 // Helper to safely convert Uint8Array to Binary String (Chunked to avoid Stack Overflow)
 const uint8ArrayToBinaryString = (u8Array: Uint8Array): string => {
     const CHUNK_SIZE = 0x8000; // 32k chunks
-    let result = '';
+    const chunks: string[] = [];
     for (let i = 0; i < u8Array.length; i += CHUNK_SIZE) {
         const chunk = u8Array.subarray(i, i + CHUNK_SIZE);
-        result += String.fromCharCode.apply(null, Array.from(chunk));
+        chunks.push(String.fromCharCode.apply(null, chunk as unknown as number[]));
     }
-    return result;
+    return chunks.join('');
 };
 
 // Helper: Inverse of above, String to Uint8Array (Binary/Latin-1)
@@ -146,10 +150,29 @@ const isPdfDelimiter = (code: number): boolean =>
     code === 0x2f || // /
     code === 0x25;   // %
 
-const PDF_NUMBER_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)$/;
-
-type NumberOperandToken = { type: 'number'; value: number; start: number; end: number };
-type OperandToken = NumberOperandToken | { type: 'other'; start: number; end: number };
+// Equivalent to /^[+-]?(?:\d+\.?\d*|\.\d+)$/ without allocating token substrings or running RegExp
+const isPdfNumber = (text: string, start: number, end: number): boolean => {
+    let p = start;
+    const first = text.charCodeAt(p);
+    if (first === 0x2b || first === 0x2d) {
+        p++;
+        if (p >= end) return false;
+    }
+    let hasDigits = false;
+    let hasDot = false;
+    while (p < end) {
+        const c = text.charCodeAt(p);
+        if (c >= 0x30 && c <= 0x39) {
+            hasDigits = true;
+        } else if (c === 0x2e && !hasDot) {
+            hasDot = true;
+        } else {
+            return false;
+        }
+        p++;
+    }
+    return hasDigits;
+};
 
 type StreamEdit = {
     start: number;
@@ -164,7 +187,10 @@ type StreamEdit = {
  */
 export const invertContentStreamColors = (text: string): string => {
     const len = text.length;
-    const operands: OperandToken[] = [];
+    const opIsNumber: boolean[] = [];
+    const opStarts: number[] = [];
+    const opEnds: number[] = [];
+    let opCount = 0;
     const edits: StreamEdit[] = [];
 
     let i = 0;
@@ -172,17 +198,58 @@ export const invertContentStreamColors = (text: string): string => {
     let dictDepth = 0;
     let inInlineImageHeader = false;
 
-    const getTrailingNumbers = (
-        count: number
-    ): NumberOperandToken[] | null => {
-        if (operands.length < count) return null;
-        const result: NumberOperandToken[] = [];
-        for (let idx = operands.length - count; idx < operands.length; idx++) {
-            const op = operands[idx];
-            if (op.type !== 'number') return null;
-            result.push(op);
+    const pushOperand = (isNum: boolean, start: number, end: number): void => {
+        opIsNumber[opCount] = isNum;
+        opStarts[opCount] = start;
+        opEnds[opCount] = end;
+        opCount++;
+    };
+
+    const hasTrailingNumbers = (count: number): boolean => {
+        if (opCount < count) return false;
+        for (let idx = opCount - count; idx < opCount; idx++) {
+            if (!opIsNumber[idx]) return false;
         }
-        return result;
+        return true;
+    };
+
+    const parseOperandNumber = (idx: number): number =>
+        parseFloat(text.slice(opStarts[idx], opEnds[idx]));
+
+    const applyScOperator = (opStr: string, isLowerSc: boolean, end: number): void => {
+        // Count consecutive trailing numeric operands (skip if last operand is a Pattern name)
+        let numCount = 0;
+        for (let idx = opCount - 1; idx >= 0; idx--) {
+            if (opIsNumber[idx]) {
+                numCount++;
+            } else {
+                break;
+            }
+        }
+
+        if (numCount === 1) {
+            const idx0 = opCount - 1;
+            edits.push({
+                start: opStarts[idx0],
+                end,
+                replacement: `${invertComp(parseOperandNumber(idx0))} ${opStr}`,
+            });
+        } else if (numCount === 3) {
+            const base = opCount - 3;
+            edits.push({
+                start: opStarts[base],
+                end,
+                replacement: `${invertComp(parseOperandNumber(base))} ${invertComp(parseOperandNumber(base + 1))} ${invertComp(parseOperandNumber(base + 2))} ${opStr}`,
+            });
+        } else if (numCount === 4) {
+            const base = opCount - 4;
+            const rgbOp = isLowerSc ? 'rg' : 'RG';
+            edits.push({
+                start: opStarts[base],
+                end,
+                replacement: `${invertCmykToRgb(parseOperandNumber(base), parseOperandNumber(base + 1), parseOperandNumber(base + 2), parseOperandNumber(base + 3))} ${rgbOp}`,
+            });
+        }
     };
 
     while (i < len) {
@@ -226,7 +293,7 @@ export const invertContentStreamColors = (text: string): string => {
                 }
             }
             if (arrayDepth === 0 && dictDepth === 0 && !inInlineImageHeader) {
-                operands.push({ type: 'other', start, end: i });
+                pushOperand(false, start, i);
             }
             continue;
         }
@@ -244,7 +311,7 @@ export const invertContentStreamColors = (text: string): string => {
                 }
                 if (i < len) i++; // consume '>'
                 if (arrayDepth === 0 && dictDepth === 0 && !inInlineImageHeader) {
-                    operands.push({ type: 'other', start, end: i });
+                    pushOperand(false, start, i);
                 }
             }
             continue;
@@ -256,7 +323,7 @@ export const invertContentStreamColors = (text: string): string => {
                 dictDepth = Math.max(0, dictDepth - 1);
                 i += 2;
                 if (arrayDepth === 0 && dictDepth === 0 && !inInlineImageHeader) {
-                    operands.push({ type: 'other', start: i - 2, end: i });
+                    pushOperand(false, i - 2, i);
                 }
             } else {
                 i++;
@@ -274,7 +341,7 @@ export const invertContentStreamColors = (text: string): string => {
             arrayDepth = Math.max(0, arrayDepth - 1);
             i++;
             if (arrayDepth === 0 && dictDepth === 0 && !inInlineImageHeader) {
-                operands.push({ type: 'other', start: i - 1, end: i });
+                pushOperand(false, i - 1, i);
             }
             continue;
         }
@@ -295,7 +362,7 @@ export const invertContentStreamColors = (text: string): string => {
                 i++;
             }
             if (arrayDepth === 0 && dictDepth === 0 && !inInlineImageHeader) {
-                operands.push({ type: 'other', start, end: i });
+                pushOperand(false, start, i);
             }
             continue;
         }
@@ -308,11 +375,11 @@ export const invertContentStreamColors = (text: string): string => {
             i++;
         }
         const end = i;
-        const token = text.slice(start, end);
+        const tokenLen = end - start;
 
         // Inside inline image dictionary (between BI and ID)
         if (inInlineImageHeader) {
-            if (token === 'ID') {
+            if (tokenLen === 2 && code === 0x49 && text.charCodeAt(start + 1) === 0x44) {
                 inInlineImageHeader = false;
                 // Skip the single mandatory whitespace after ID (or CRLF)
                 if (
@@ -343,7 +410,7 @@ export const invertContentStreamColors = (text: string): string => {
                     }
                 }
                 i = foundEi !== -1 ? foundEi + 2 : len;
-                operands.length = 0;
+                opCount = 0;
             }
             continue;
         }
@@ -353,97 +420,114 @@ export const invertContentStreamColors = (text: string): string => {
             continue;
         }
 
-        // Numeric operand
-        if (PDF_NUMBER_RE.test(token)) {
-            operands.push({
-                type: 'number',
-                value: parseFloat(token),
-                start,
-                end,
-            });
+        // Fast numeric operand check by leading character code
+        if (
+            (code >= 0x30 && code <= 0x39) ||
+            code === 0x2e ||
+            code === 0x2b ||
+            code === 0x2d
+        ) {
+            if (isPdfNumber(text, start, end)) {
+                pushOperand(true, start, end);
+                continue;
+            }
+        }
+
+        // Fast boolean / null literal operand check
+        if (tokenLen === 4) {
+            if (
+                (code === 0x74 && // true
+                    text.charCodeAt(start + 1) === 0x72 &&
+                    text.charCodeAt(start + 2) === 0x75 &&
+                    text.charCodeAt(start + 3) === 0x65) ||
+                (code === 0x6e && // null
+                    text.charCodeAt(start + 1) === 0x75 &&
+                    text.charCodeAt(start + 2) === 0x6c &&
+                    text.charCodeAt(start + 3) === 0x6c)
+            ) {
+                pushOperand(false, start, end);
+                continue;
+            }
+        } else if (
+            tokenLen === 5 &&
+            code === 0x66 && // false
+            text.charCodeAt(start + 1) === 0x61 &&
+            text.charCodeAt(start + 2) === 0x6c &&
+            text.charCodeAt(start + 3) === 0x73 &&
+            text.charCodeAt(start + 4) === 0x65
+        ) {
+            pushOperand(false, start, end);
             continue;
         }
 
-        // Boolean / null literal operand
-        if (token === 'true' || token === 'false' || token === 'null') {
-            operands.push({ type: 'other', start, end });
-            continue;
-        }
-
-        // Begin Inline Image
-        if (token === 'BI') {
-            inInlineImageHeader = true;
-            operands.length = 0;
-            continue;
-        }
-
-        // Color operators
-        if (token === 'g' || token === 'G') {
-            const nums = getTrailingNumbers(1);
-            if (nums) {
-                edits.push({
-                    start: nums[0].start,
-                    end,
-                    replacement: `${invertComp(nums[0].value)} ${token}`,
-                });
-            }
-        } else if (token === 'rg' || token === 'RG') {
-            const nums = getTrailingNumbers(3);
-            if (nums) {
-                edits.push({
-                    start: nums[0].start,
-                    end,
-                    replacement: `${invertComp(nums[0].value)} ${invertComp(nums[1].value)} ${invertComp(nums[2].value)} ${token}`,
-                });
-            }
-        } else if (token === 'k' || token === 'K') {
-            const nums = getTrailingNumbers(4);
-            if (nums) {
-                const rgbOp = token === 'k' ? 'rg' : 'RG';
-                edits.push({
-                    start: nums[0].start,
-                    end,
-                    replacement: `${invertCmykToRgb(nums[0].value, nums[1].value, nums[2].value, nums[3].value)} ${rgbOp}`,
-                });
-            }
-        } else if (token === 'sc' || token === 'scn' || token === 'SC' || token === 'SCN') {
-            // Count consecutive trailing numeric operands (skip if last operand is a Pattern name)
-            let numCount = 0;
-            for (let idx = operands.length - 1; idx >= 0; idx--) {
-                if (operands[idx].type === 'number') {
-                    numCount++;
-                } else {
-                    break;
+        // Fast operator dispatch for lengths 1..3 (BI and color operators)
+        if (tokenLen === 1) {
+            if (code === 0x67 || code === 0x47) {
+                // g / G
+                if (hasTrailingNumbers(1)) {
+                    const idx0 = opCount - 1;
+                    edits.push({
+                        start: opStarts[idx0],
+                        end,
+                        replacement: `${invertComp(parseOperandNumber(idx0))} ${code === 0x67 ? 'g' : 'G'}`,
+                    });
+                }
+            } else if (code === 0x6b || code === 0x4b) {
+                // k / K
+                if (hasTrailingNumbers(4)) {
+                    const base = opCount - 4;
+                    const rgbOp = code === 0x6b ? 'rg' : 'RG';
+                    edits.push({
+                        start: opStarts[base],
+                        end,
+                        replacement: `${invertCmykToRgb(
+                            parseOperandNumber(base),
+                            parseOperandNumber(base + 1),
+                            parseOperandNumber(base + 2),
+                            parseOperandNumber(base + 3)
+                        )} ${rgbOp}`,
+                    });
                 }
             }
-
-            if (numCount === 1) {
-                const nums = getTrailingNumbers(1)!;
-                edits.push({
-                    start: nums[0].start,
-                    end,
-                    replacement: `${invertComp(nums[0].value)} ${token}`,
-                });
-            } else if (numCount === 3) {
-                const nums = getTrailingNumbers(3)!;
-                edits.push({
-                    start: nums[0].start,
-                    end,
-                    replacement: `${invertComp(nums[0].value)} ${invertComp(nums[1].value)} ${invertComp(nums[2].value)} ${token}`,
-                });
-            } else if (numCount === 4) {
-                const nums = getTrailingNumbers(4)!;
-                const rgbOp = token === 'sc' || token === 'scn' ? 'rg' : 'RG';
-                edits.push({
-                    start: nums[0].start,
-                    end,
-                    replacement: `${invertCmykToRgb(nums[0].value, nums[1].value, nums[2].value, nums[3].value)} ${rgbOp}`,
-                });
+        } else if (tokenLen === 2) {
+            const c1 = text.charCodeAt(start + 1);
+            if (code === 0x42 && c1 === 0x49) {
+                // BI (Begin Inline Image)
+                inInlineImageHeader = true;
+                opCount = 0;
+                continue;
+            } else if ((code === 0x72 && c1 === 0x67) || (code === 0x52 && c1 === 0x47)) {
+                // rg / RG
+                if (hasTrailingNumbers(3)) {
+                    const base = opCount - 3;
+                    const opStr = code === 0x72 ? 'rg' : 'RG';
+                    edits.push({
+                        start: opStarts[base],
+                        end,
+                        replacement: `${invertComp(parseOperandNumber(base))} ${invertComp(parseOperandNumber(base + 1))} ${invertComp(parseOperandNumber(base + 2))} ${opStr}`,
+                    });
+                }
+            } else if (code === 0x73 && c1 === 0x63) {
+                // sc
+                applyScOperator('sc', true, end);
+            } else if (code === 0x53 && c1 === 0x43) {
+                // SC
+                applyScOperator('SC', false, end);
+            }
+        } else if (tokenLen === 3) {
+            const c1 = text.charCodeAt(start + 1);
+            const c2 = text.charCodeAt(start + 2);
+            if (code === 0x73 && c1 === 0x63 && c2 === 0x6e) {
+                // scn
+                applyScOperator('scn', true, end);
+            } else if (code === 0x53 && c1 === 0x43 && c2 === 0x4e) {
+                // SCN
+                applyScOperator('SCN', false, end);
             }
         }
 
         // Clear operand stack after every operator
-        operands.length = 0;
+        opCount = 0;
     }
 
     if (edits.length === 0) {
@@ -650,20 +734,22 @@ const processResourcesXObjects = (
             if (xBytes) {
                 const xStr = uint8ArrayToBinaryString(xBytes);
                 const xInverted = invertContentStreamColors(xStr);
-                const xInvertedBytes = binaryStringToUint8Array(xInverted);
+                // Skip re-encoding, recompression, and stream rebuild when no colors changed
+                if (xInverted !== xStr) {
+                    const xInvertedBytes = binaryStringToUint8Array(xInverted);
+                    const compressedBytes = pako.deflate(xInvertedBytes, { level: 1 });
+                    const newDict = xObj.dict.clone();
+                    newDict.set(PDFName.of('Filter'), PDFName.of('FlateDecode'));
+                    newDict.delete(PDFName.of('DecodeParms'));
+                    newDict.set(PDFName.of('Length'), pdfDoc.context.obj(compressedBytes.length));
 
-                const compressedBytes = pako.deflate(xInvertedBytes);
-                const newDict = xObj.dict.clone();
-                newDict.set(PDFName.of('Filter'), PDFName.of('FlateDecode'));
-                newDict.delete(PDFName.of('DecodeParms'));
-                newDict.set(PDFName.of('Length'), pdfDoc.context.obj(compressedBytes.length));
-
-                const newXStream = PDFRawStream.of(newDict, compressedBytes);
-                if (xRef instanceof PDFRef) {
-                    pdfDoc.context.assign(xRef, newXStream);
-                } else {
-                    const newXRef = pdfDoc.context.register(newXStream);
-                    xObjects.set(key, newXRef);
+                    const newXStream = PDFRawStream.of(newDict, compressedBytes);
+                    if (xRef instanceof PDFRef) {
+                        pdfDoc.context.assign(xRef, newXStream);
+                    } else {
+                        const newXRef = pdfDoc.context.register(newXStream);
+                        xObjects.set(key, newXRef);
+                    }
                 }
             }
         } else if (subtypeStr === '/Image') {
@@ -693,7 +779,7 @@ const invertSinglePageCore = async (
                 streams = (contents as any).asArray();
             }
 
-            let fullText = '';
+            const chunks: string[] = [];
             let hasContent = false;
             let hasUnsupportedStream = false;
 
@@ -721,11 +807,12 @@ const invertSinglePageCore = async (
                 }
 
                 const text = uint8ArrayToBinaryString(bytes);
-                fullText += text + '\n';
+                chunks.push(text);
                 hasContent = true;
             }
 
             if (hasContent && !hasUnsupportedStream) {
+                const fullText = chunks.join('\n');
                 const invertedText = invertContentStreamColors(fullText);
                 const box = page.getCropBox() || page.getMediaBox();
                 const { x, y, width, height } = box;
@@ -733,7 +820,12 @@ const invertSinglePageCore = async (
                 const finalText = bgCmd + invertedText;
 
                 const finalBytes = binaryStringToUint8Array(finalText);
-                const newStream = pdfDoc.context.flateStream(finalBytes);
+                const compressedBytes = pako.deflate(finalBytes, { level: 1 });
+                const streamDict = pdfDoc.context.obj({
+                    Filter: PDFName.of('FlateDecode'),
+                    Length: compressedBytes.length,
+                });
+                const newStream = PDFRawStream.of(streamDict, compressedBytes);
                 const newStreamRef = pdfDoc.context.register(newStream);
 
                 page.node.set(PDFName.of('Contents'), newStreamRef);
@@ -760,17 +852,82 @@ const rasterizeAndInvertPdf = async (
         const nativeRenderer = NativeModules.PdfPageRenderer as NativePdfPageRenderer | undefined;
         const pdfDoc = await PDFDocument.create();
 
-        if (nativeRenderer?.getPageCount && nativeRenderer?.renderPage) {
+        if (
+            nativeRenderer?.openDocument &&
+            nativeRenderer?.renderDocumentPage &&
+            nativeRenderer?.closeDocument
+        ) {
+            const { docId, pageCount } = await nativeRenderer.openDocument(uri);
+            if (!pageCount || pageCount <= 0) {
+                await nativeRenderer.closeDocument(docId).catch(() => {});
+                throw new Error('PDF has no pages to rasterize');
+            }
+
+            console.log(`[RasterInvert] Rendering ${pageCount} page(s) at 150 DPI with native session inversion...`);
+            let lastUiUpdateTime = 0;
+
+            try {
+                for (let i = 0; i < pageCount; i++) {
+                    const now = Date.now();
+                    const isEdgePage = i === 0 || i === pageCount - 1;
+                    if (isEdgePage || now - lastUiUpdateTime >= PROGRESS_THROTTLE_MS) {
+                        if (onProgress) {
+                            onProgress(i + 1, pageCount);
+                        }
+                        lastUiUpdateTime = now;
+                        if (i > 0) {
+                            await yieldToUi();
+                        }
+                    }
+
+                    const rendered = await nativeRenderer.renderDocumentPage(
+                        docId,
+                        i,
+                        150,
+                        'jpeg',
+                        88,
+                        true,
+                        null
+                    );
+                    try {
+                        const imgBytes = await FileSystem.readAsStringAsync(rendered.uri, {
+                            encoding: FileSystem.EncodingType.Base64,
+                        });
+                        const img = await pdfDoc.embedJpg(imgBytes);
+                        const page = pdfDoc.addPage([img.width, img.height]);
+                        page.drawImage(img, {
+                            x: 0,
+                            y: 0,
+                            width: img.width,
+                            height: img.height,
+                        });
+                    } finally {
+                        FileSystem.deleteAsync(rendered.uri, { idempotent: true }).catch(() => {});
+                    }
+                }
+            } finally {
+                await nativeRenderer.closeDocument(docId).catch(() => {});
+            }
+        } else if (nativeRenderer?.getPageCount && nativeRenderer?.renderPage) {
             const pageCount = await nativeRenderer.getPageCount(uri);
             if (!pageCount || pageCount <= 0) {
                 throw new Error('PDF has no pages to rasterize');
             }
 
             console.log(`[RasterInvert] Rendering ${pageCount} page(s) at 150 DPI with native inversion...`);
+            let lastUiUpdateTime = 0;
 
             for (let i = 0; i < pageCount; i++) {
-                if (onProgress) {
-                    onProgress(i + 1, pageCount);
+                const now = Date.now();
+                const isEdgePage = i === 0 || i === pageCount - 1;
+                if (isEdgePage || now - lastUiUpdateTime >= PROGRESS_THROTTLE_MS) {
+                    if (onProgress) {
+                        onProgress(i + 1, pageCount);
+                    }
+                    lastUiUpdateTime = now;
+                    if (i > 0) {
+                        await yieldToUi();
+                    }
                 }
 
                 const rendered = await nativeRenderer.renderPage(uri, i, 150, 'jpeg', 88, true);
@@ -789,10 +946,6 @@ const rasterizeAndInvertPdf = async (
                 } finally {
                     FileSystem.deleteAsync(rendered.uri, { idempotent: true }).catch(() => {});
                 }
-
-                if (i % 3 === 0) {
-                    await new Promise(resolve => setTimeout(resolve, 10));
-                }
             }
         } else {
             // Safe fallback when native PdfPageRenderer module is unavailable
@@ -803,9 +956,18 @@ const rasterizeAndInvertPdf = async (
                 throw new Error('Failed to generate page thumbnails');
             }
 
+            let lastUiUpdateTime = 0;
             for (let i = 0; i < thumbnails.length; i++) {
-                if (onProgress) {
-                    onProgress(i + 1, thumbnails.length);
+                const now = Date.now();
+                const isEdgePage = i === 0 || i === thumbnails.length - 1;
+                if (isEdgePage || now - lastUiUpdateTime >= PROGRESS_THROTTLE_MS) {
+                    if (onProgress) {
+                        onProgress(i + 1, thumbnails.length);
+                    }
+                    lastUiUpdateTime = now;
+                    if (i > 0) {
+                        await yieldToUi();
+                    }
                 }
 
                 const thumb = thumbnails[i];
@@ -833,15 +995,11 @@ const rasterizeAndInvertPdf = async (
                 } finally {
                     FileSystem.deleteAsync(thumb.uri, { idempotent: true }).catch(() => {});
                 }
-
-                if (i % 3 === 0) {
-                    await new Promise(resolve => setTimeout(resolve, 10));
-                }
             }
         }
 
         console.log('[RasterInvert] Saving rasterized PDF...');
-        const base64 = await pdfDoc.saveAsBase64();
+        const base64 = await pdfDoc.saveAsBase64({ useObjectStreams: false });
         const safeFilename = outputFilename.replace(/[^a-zA-Z0-9_.-]/g, '_');
         const finalUri = FileSystem.documentDirectory + safeFilename;
 
@@ -914,7 +1072,7 @@ export const invertPdfSmart = async (uri: string, outputFilename: string, onProg
 
         let pdfDoc: PDFDocument;
         try {
-            pdfDoc = await PDFDocument.load(fileContent);
+            pdfDoc = await PDFDocument.load(fileContent, { updateMetadata: false });
         } catch (loadError) {
             console.error(`[SmartInvert][${filename}] Failed to load PDF:`, loadError);
 
@@ -952,28 +1110,32 @@ export const invertPdfSmart = async (uri: string, outputFilename: string, onProg
 
         // Document-wide visited XObject set to prevent double-inversion of shared XObjects
         const visitedXObjects = new Set<string>();
+        let lastUiUpdateTime = 0;
 
         for (let i = 0; i < pages.length; i++) {
             try {
-                if (onProgress) {
-                    onProgress(i + 1, pages.length);
+                const now = Date.now();
+                const isEdgePage = i === 0 || i === pages.length - 1;
+                if (isEdgePage || now - lastUiUpdateTime >= PROGRESS_THROTTLE_MS) {
+                    if (onProgress) {
+                        onProgress(i + 1, pages.length);
+                    }
+                    lastUiUpdateTime = now;
+                    if (i > 0) {
+                        await yieldToUi();
+                    }
                 }
 
-                console.log(`[SmartInvert][${filename}] --- Processing Page ${i + 1}/${pages.length} ---`);
                 await invertSinglePageCore(pdfDoc, pages[i], invertImages, visitedXObjects);
             } catch (pageError) {
                 console.error(`[SmartInvert][${filename}] Error on page ${i + 1}/${pages.length}:`, pageError);
                 console.error(`[SmartInvert][${filename}] Skipping page ${i + 1} and continuing...`);
                 continue;
-            } finally {
-                if (i % 5 === 0) {
-                    await new Promise(resolve => setTimeout(resolve, 10));
-                }
             }
         }
 
-        console.log('[SmartInvert] Saving modified PDF...');
-        const base64 = await pdfDoc.saveAsBase64();
+        console.log(`[SmartInvert][${filename}] Processed ${pages.length} page(s). Saving modified PDF...`);
+        const base64 = await pdfDoc.saveAsBase64({ useObjectStreams: false });
         const safeFilename = outputFilename.replace(/[^a-zA-Z0-9_.-]/g, '_');
         const finalUri = FileSystem.documentDirectory + safeFilename;
 
@@ -1088,12 +1250,12 @@ export const mergePdfs = async (
             if (onProgress) onProgress(i + 1, uris.length);
 
             const fileContent = await FileSystem.readAsStringAsync(uris[i], { encoding: 'base64' });
-            const doc = await PDFDocument.load(fileContent);
+            const doc = await PDFDocument.load(fileContent, { updateMetadata: false });
             const copiedPages = await mergedDoc.copyPages(doc, doc.getPageIndices());
             copiedPages.forEach(page => mergedDoc.addPage(page));
         }
 
-        const base64 = await mergedDoc.saveAsBase64();
+        const base64 = await mergedDoc.saveAsBase64({ useObjectStreams: false });
         const safeFilename = outputFilename.replace(/[^a-zA-Z0-9_.-]/g, '_');
         const finalUri = FileSystem.documentDirectory + safeFilename;
         await FileSystem.writeAsStringAsync(finalUri, base64, { encoding: 'base64' });
@@ -1149,7 +1311,7 @@ export const splitPdf = async (
     try {
         console.log('[SplitPdf] Extracting pages:', pageRange);
         const fileContent = await FileSystem.readAsStringAsync(uri, { encoding: 'base64' });
-        const sourceDoc = await PDFDocument.load(fileContent);
+        const sourceDoc = await PDFDocument.load(fileContent, { updateMetadata: false });
         const totalPages = sourceDoc.getPageCount();
 
         const selectedIndices = parsePageRanges(pageRange, totalPages);
@@ -1164,7 +1326,7 @@ export const splitPdf = async (
         const copiedPages = await newDoc.copyPages(sourceDoc, selectedIndices);
         copiedPages.forEach(p => newDoc.addPage(p));
 
-        const base64 = await newDoc.saveAsBase64();
+        const base64 = await newDoc.saveAsBase64({ useObjectStreams: false });
         const safeFilename = outputFilename.replace(/[^a-zA-Z0-9_.-]/g, '_');
         const finalUri = FileSystem.documentDirectory + safeFilename;
         await FileSystem.writeAsStringAsync(finalUri, base64, { encoding: 'base64' });
@@ -1192,7 +1354,7 @@ export const rotatePdf = async (
     try {
         console.log('[RotatePdf] Rotating pages by', angle, 'degrees');
         const fileContent = await FileSystem.readAsStringAsync(uri, { encoding: 'base64' });
-        const doc = await PDFDocument.load(fileContent);
+        const doc = await PDFDocument.load(fileContent, { updateMetadata: false });
         const pages = doc.getPages();
 
         pages.forEach(page => {
@@ -1200,7 +1362,7 @@ export const rotatePdf = async (
             page.setRotation(degrees((currentRotation + angle) % 360));
         });
 
-        const base64 = await doc.saveAsBase64();
+        const base64 = await doc.saveAsBase64({ useObjectStreams: false });
         const safeFilename = outputFilename.replace(/[^a-zA-Z0-9_.-]/g, '_');
         const finalUri = FileSystem.documentDirectory + safeFilename;
         await FileSystem.writeAsStringAsync(finalUri, base64, { encoding: 'base64' });
@@ -1234,6 +1396,17 @@ interface NativePdfPageRenderer {
         quality: number,
         invert: boolean
     ) => Promise<{ uri: string; width: number; height: number }>;
+    openDocument?: (filePath: string) => Promise<{ docId: string; pageCount: number }>;
+    renderDocumentPage?: (
+        docId: string,
+        page: number,
+        dpi: number,
+        format: ImageExportFormat,
+        quality: number,
+        invert: boolean,
+        outputPath?: string | null
+    ) => Promise<{ uri: string; width: number; height: number }>;
+    closeDocument?: (docId: string) => Promise<boolean>;
 }
 
 export type GeneratedImageItem = {
@@ -1302,76 +1475,111 @@ export const convertPdfToImages = async (
 
         const sortedPages = Array.from(new Set(pageNumbers)).sort((a, b) => a - b);
         const images: GeneratedImageItem[] = [];
+        const nativeRenderer = NativeModules.PdfPageRenderer as NativePdfPageRenderer | undefined;
+        const clampedDpi = Math.min(600, Math.max(72, Math.round(dpi)));
+        const useSessionApi = Boolean(
+            nativeRenderer?.openDocument &&
+            nativeRenderer?.renderDocumentPage &&
+            nativeRenderer?.closeDocument
+        );
 
         console.log(
             `[PdfToImages] Converting ${sortedPages.length} page(s) to ${format.toUpperCase()} (quality: ${clampedQuality}%)`
         );
 
-        for (let i = 0; i < sortedPages.length; i++) {
-            const pageNum = sortedPages[i];
-            if (onProgress) {
-                onProgress(i + 1, sortedPages.length);
-            }
+        let sessionDocId: string | null = null;
+        if (useSessionApi && nativeRenderer?.openDocument) {
+            const opened = await nativeRenderer.openDocument(uri);
+            sessionDocId = opened.docId;
+        }
 
-            const filename = `${cleanBase}_p${pageNum}.${meta.ext}`;
-            const finalUri = `${outputDir}${filename}`;
+        let lastUiUpdateTime = 0;
 
-            let width = 0;
-            let height = 0;
-
-            const nativeRenderer = NativeModules.PdfPageRenderer as NativePdfPageRenderer | undefined;
-            const clampedDpi = Math.min(600, Math.max(72, Math.round(dpi)));
-
-            if (nativeRenderer?.renderPage) {
-                // High-resolution direct native render at requested DPI and format (no double-JPEG loss)
-                const rendered = await nativeRenderer.renderPage(
-                    uri,
-                    pageNum - 1,
-                    clampedDpi,
-                    format,
-                    clampedQuality,
-                    false
-                );
-                width = rendered.width;
-                height = rendered.height;
-                await FileSystem.copyAsync({ from: rendered.uri, to: finalUri });
-                FileSystem.deleteAsync(rendered.uri, { idempotent: true }).catch(() => {});
-            } else {
-                // Fallback when native high-DPI renderer is unavailable
-                const renderQuality = format === 'jpeg' ? clampedQuality : 100;
-                const thumb = await PdfThumbnail.generate(uri, pageNum - 1, renderQuality);
-                width = thumb.width;
-                height = thumb.height;
-
-                if (format === 'jpeg') {
-                    await FileSystem.copyAsync({ from: thumb.uri, to: finalUri });
-                    FileSystem.deleteAsync(thumb.uri, { idempotent: true }).catch(() => {});
-                } else {
-                    const manipulated = await manipulateAsync(thumb.uri, [], {
-                        format: meta.saveFormat,
-                        compress: format === 'png' ? 1 : clampedQuality / 100,
-                    });
-                    width = manipulated.width;
-                    height = manipulated.height;
-
-                    await FileSystem.copyAsync({ from: manipulated.uri, to: finalUri });
-                    FileSystem.deleteAsync(thumb.uri, { idempotent: true }).catch(() => {});
-                    FileSystem.deleteAsync(manipulated.uri, { idempotent: true }).catch(() => {});
+        try {
+            for (let i = 0; i < sortedPages.length; i++) {
+                const pageNum = sortedPages[i];
+                const now = Date.now();
+                const isEdgePage = i === 0 || i === sortedPages.length - 1;
+                if (isEdgePage || now - lastUiUpdateTime >= PROGRESS_THROTTLE_MS) {
+                    if (onProgress) {
+                        onProgress(i + 1, sortedPages.length);
+                    }
+                    lastUiUpdateTime = now;
+                    if (i > 0) {
+                        await yieldToUi();
+                    }
                 }
+
+                const filename = `${cleanBase}_p${pageNum}.${meta.ext}`;
+                const finalUri = `${outputDir}${filename}`;
+
+                let width = 0;
+                let height = 0;
+
+                if (sessionDocId && nativeRenderer?.renderDocumentPage) {
+                    // Direct session render straight to destination path (no PdfRenderer reopen, no copy/delete)
+                    const rendered = await nativeRenderer.renderDocumentPage(
+                        sessionDocId,
+                        pageNum - 1,
+                        clampedDpi,
+                        format,
+                        clampedQuality,
+                        false,
+                        finalUri
+                    );
+                    width = rendered.width;
+                    height = rendered.height;
+                } else if (nativeRenderer?.renderPage) {
+                    // High-resolution direct native render at requested DPI and format (no double-JPEG loss)
+                    const rendered = await nativeRenderer.renderPage(
+                        uri,
+                        pageNum - 1,
+                        clampedDpi,
+                        format,
+                        clampedQuality,
+                        false
+                    );
+                    width = rendered.width;
+                    height = rendered.height;
+                    await FileSystem.copyAsync({ from: rendered.uri, to: finalUri });
+                    FileSystem.deleteAsync(rendered.uri, { idempotent: true }).catch(() => {});
+                } else {
+                    // Fallback when native high-DPI renderer is unavailable
+                    const renderQuality = format === 'jpeg' ? clampedQuality : 100;
+                    const thumb = await PdfThumbnail.generate(uri, pageNum - 1, renderQuality);
+                    width = thumb.width;
+                    height = thumb.height;
+
+                    if (format === 'jpeg') {
+                        await FileSystem.copyAsync({ from: thumb.uri, to: finalUri });
+                        FileSystem.deleteAsync(thumb.uri, { idempotent: true }).catch(() => {});
+                    } else {
+                        const manipulated = await manipulateAsync(thumb.uri, [], {
+                            format: meta.saveFormat,
+                            compress: format === 'png' ? 1 : clampedQuality / 100,
+                        });
+                        width = manipulated.width;
+                        height = manipulated.height;
+
+                        await FileSystem.copyAsync({ from: manipulated.uri, to: finalUri });
+                        FileSystem.deleteAsync(thumb.uri, { idempotent: true }).catch(() => {});
+                        FileSystem.deleteAsync(manipulated.uri, { idempotent: true }).catch(() => {});
+                    }
+                }
+
+                images.push({
+                    pageNumber: pageNum,
+                    uri: finalUri,
+                    filename,
+                    mimeType: meta.mimeType,
+                    width,
+                    height,
+                    format,
+                });
             }
-
-            images.push({
-                pageNumber: pageNum,
-                uri: finalUri,
-                filename,
-                mimeType: meta.mimeType,
-                width,
-                height,
-                format,
-            });
-
-            if (i % 3 === 0) {
-                await new Promise(resolve => setTimeout(resolve, 10));
+        } finally {
+            if (sessionDocId && nativeRenderer?.closeDocument) {
+                await nativeRenderer.closeDocument(sessionDocId).catch(() => {});
             }
         }
 
