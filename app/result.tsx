@@ -126,7 +126,7 @@ export default function ResultScreen() {
 
             <View style={[styles.pdfWrapper, { backgroundColor: theme.surfaceElevated }]}>
                 <Pdf
-                    source={{ uri, cache: true }}
+                    source={{ uri, cache: false }}
                     onError={(error) => {
                         console.log(error);
                         Alert.alert(t('error'), String(error));
