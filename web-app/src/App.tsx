@@ -2,8 +2,7 @@ import download from 'downloadjs';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useDropzone } from 'react-dropzone';
 import { pdfjs } from 'react-pdf';
-import { AdsWebConfig } from './AdsWebConfig';
-import AdBanner from './components/AdBanner';
+import { darkTheme, lightTheme } from '../../shared/tokens';
 import { AppHeader } from './components/AppHeader';
 import { Icons } from './components/Icons';
 import { PdfPreview } from './components/PdfPreview';
@@ -219,7 +218,31 @@ export default function App() {
         const apply = () => {
             const resolved =
                 themePref === 'system' ? (media.matches ? 'dark' : 'light') : themePref;
-            document.documentElement.setAttribute('data-theme', resolved);
+            const palette = resolved === 'dark' ? darkTheme : lightTheme;
+            const root = document.documentElement;
+            root.setAttribute('data-theme', resolved);
+            root.style.setProperty('--bg', palette.background);
+            root.style.setProperty('--surface', palette.surface);
+            root.style.setProperty('--surface-elevated', palette.surfaceElevated);
+            root.style.setProperty('--surface-pressed', palette.surfacePressed);
+            root.style.setProperty('--border', palette.border);
+            root.style.setProperty('--border-strong', palette.borderStrong);
+            root.style.setProperty('--text', palette.text);
+            root.style.setProperty('--text-secondary', palette.textSecondary);
+            root.style.setProperty('--text-muted', palette.textMuted);
+            root.style.setProperty('--accent', palette.accent);
+            root.style.setProperty('--accent-soft', palette.accentSoft);
+            root.style.setProperty('--accent-border', palette.accentBorder);
+            root.style.setProperty('--accent-on', palette.accentOnColor);
+            root.style.setProperty('--success', palette.success);
+            root.style.setProperty('--success-soft', palette.successSoft);
+            root.style.setProperty('--success-border', palette.successBorder);
+            root.style.setProperty('--danger', palette.danger);
+            root.style.setProperty('--danger-soft', palette.dangerSoft);
+            root.style.setProperty('--danger-border', palette.dangerBorder);
+            root.style.setProperty('--badge-bg', palette.badgeBg);
+            root.style.setProperty('--badge-text', palette.badgeText);
+            root.style.setProperty('--viewer-bg', palette.viewerBackground);
         };
         apply();
         media.addEventListener('change', apply);
@@ -672,26 +695,13 @@ export default function App() {
 
     const recentHistory = useMemo(() => history.slice(0, 3), [history]);
 
-    const BottomAdBar = () => (
-        <div
-            className="fixed bottom-0 left-0 right-0 z-40 border-t py-1.5 backdrop-blur-md"
-            style={{
-                backgroundColor: 'color-mix(in srgb, var(--bg) 92%, transparent)',
-                borderColor: 'var(--border)',
-            }}
-        >
-            <div className="max-w-3xl mx-auto px-4">
-                <AdBanner slot={AdsWebConfig.slots.bottomBanner} responsive={true} />
-            </div>
-        </div>
-    );
 
     // =========================================================
     // VIEW: HOME (Swiss Minimal / Bento Utility)
     // =========================================================
     if (view === 'home') {
         return (
-            <div className="min-h-screen flex flex-col pb-24" style={{ backgroundColor: 'var(--bg)' }}>
+            <div className="min-h-screen flex flex-col pb-10" style={{ backgroundColor: 'var(--bg)' }}>
                 {/* Brand Header */}
                 <header
                     className="sticky top-0 z-30 border-b backdrop-blur-md"
@@ -1017,7 +1027,6 @@ export default function App() {
                     </div>
                 </main>
 
-                <BottomAdBar />
             </div>
         );
     }
@@ -1029,7 +1038,7 @@ export default function App() {
         const firstFile = selectedFiles[0];
         return (
             <div
-                className="min-h-screen flex flex-col pb-24"
+                className="min-h-screen flex flex-col pb-10"
                 style={{ backgroundColor: 'var(--bg)' }}
                 {...getRootProps()}
             >
@@ -1917,7 +1926,6 @@ export default function App() {
                     </div>
                 )}
 
-                <BottomAdBar />
             </div>
         );
     }
@@ -1927,7 +1935,7 @@ export default function App() {
     // =========================================================
     if (view === 'result' && singleResult) {
         return (
-            <div className="min-h-screen flex flex-col pb-24" style={{ backgroundColor: 'var(--bg)' }}>
+            <div className="min-h-screen flex flex-col pb-10" style={{ backgroundColor: 'var(--bg)' }}>
                 <AppHeader
                     title={t.resultTitle}
                     subtitle={singleResult.filename}
@@ -1987,7 +1995,6 @@ export default function App() {
                     </div>
                 </main>
 
-                <BottomAdBar />
             </div>
         );
     }
@@ -2000,7 +2007,7 @@ export default function App() {
         const failCount = batchResults.length - successItems.length;
 
         return (
-            <div className="min-h-screen flex flex-col pb-24" style={{ backgroundColor: 'var(--bg)' }}>
+            <div className="min-h-screen flex flex-col pb-10" style={{ backgroundColor: 'var(--bg)' }}>
                 <AppHeader
                     title={t.batchComplete}
                     backIcon="home"
@@ -2115,7 +2122,6 @@ export default function App() {
                     </div>
                 </main>
 
-                <BottomAdBar />
             </div>
         );
     }
@@ -2132,7 +2138,7 @@ export default function App() {
             imageModalIdx !== null ? imageResult.images[imageModalIdx] : null;
 
         return (
-            <div className="min-h-screen flex flex-col pb-24" style={{ backgroundColor: 'var(--bg)' }}>
+            <div className="min-h-screen flex flex-col pb-10" style={{ backgroundColor: 'var(--bg)' }}>
                 <AppHeader
                     title={t.imageResultTitle}
                     subtitle={`${imageResult.images.length} ${t.imagesGenerated}`}
@@ -2357,7 +2363,6 @@ export default function App() {
                     </div>
                 )}
 
-                <BottomAdBar />
             </div>
         );
     }
@@ -2367,7 +2372,7 @@ export default function App() {
     // =========================================================
     if (view === 'history') {
         return (
-            <div className="min-h-screen flex flex-col pb-24" style={{ backgroundColor: 'var(--bg)' }}>
+            <div className="min-h-screen flex flex-col pb-10" style={{ backgroundColor: 'var(--bg)' }}>
                 <AppHeader
                     title={t.historyTitle}
                     subtitle={
@@ -2522,7 +2527,6 @@ export default function App() {
                     )}
                 </main>
 
-                <BottomAdBar />
             </div>
         );
     }
@@ -2531,7 +2535,7 @@ export default function App() {
     // VIEW: DEDICATED SETTINGS SCREEN
     // =========================================================
     return (
-        <div className="min-h-screen flex flex-col pb-24" style={{ backgroundColor: 'var(--bg)' }}>
+        <div className="min-h-screen flex flex-col pb-10" style={{ backgroundColor: 'var(--bg)' }}>
             <AppHeader title={t.settingsTitle} onBack={() => setView('home')} />
 
             <main className="max-w-3xl w-full mx-auto px-4 pt-5 flex-1 flex flex-col gap-5">
@@ -2785,7 +2789,6 @@ export default function App() {
                 </section>
             </main>
 
-            <BottomAdBar />
         </div>
     );
 }

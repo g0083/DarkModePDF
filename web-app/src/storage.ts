@@ -1,15 +1,18 @@
-export type ConversionMode = 'smart' | 'standard' | 'raster';
-export type ThemePreference = 'system' | 'light' | 'dark';
-export type ToolType =
-    | 'darkmode'
-    | 'pdf2image'
-    | 'merge'
-    | 'split'
-    | 'rotate'
-    | 'unlock'
-    | 'protect';
-export type ImageExportFormat = 'jpeg' | 'png' | 'webp';
-export type ImageExportDpi = 100 | 150 | 200 | 300;
+import type {
+    ConversionMode,
+    ImageExportDpi,
+    ImageExportFormat,
+    ThemePreference,
+    ToolType,
+} from '../../shared/tokens';
+
+export type {
+    ConversionMode,
+    ImageExportDpi,
+    ImageExportFormat,
+    ThemePreference,
+    ToolType,
+};
 
 export interface StoredImageItem {
     filename: string;

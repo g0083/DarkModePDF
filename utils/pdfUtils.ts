@@ -12,7 +12,7 @@ import {
     PDFRef,
     rgb,
 } from 'pdf-lib';
-import { fullDecryptPDF } from './customPdfDecrypt';
+import { fullDecryptPDF } from '../shared/customPdfDecrypt';
 import { encryptPDF } from '@pdfsmaller/pdf-encrypt';
 
 import { manipulateAsync, SaveFormat } from 'expo-image-manipulator';
