@@ -13,7 +13,7 @@ import {
     rgb,
 } from 'pdf-lib';
 import { fullDecryptPDF } from '../shared/customPdfDecrypt';
-import { encryptPDF } from '@pdfsmaller/pdf-encrypt';
+import { fullEncryptPDF } from '../shared/customPdfEncrypt';
 
 import { manipulateAsync, SaveFormat } from 'expo-image-manipulator';
 import { NativeModules } from 'react-native';
@@ -1211,7 +1211,7 @@ export const protectPdf = async (
         const pdfBytes = Uint8Array.from(atob(fileContent), c => c.charCodeAt(0));
 
         console.log('[ProtectPdf] Encrypting with password...');
-        const encryptedBytes = await encryptPDF(pdfBytes, password);
+        const encryptedBytes = await fullEncryptPDF(pdfBytes, password);
         const base64 = uint8ArrayToBase64(encryptedBytes);
 
         const safeFilename = outputFilename.replace(/[^a-zA-Z0-9_.-]/g, '_');

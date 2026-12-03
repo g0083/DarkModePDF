@@ -1,4 +1,4 @@
-const CACHE_NAME = 'pdf-dark-mode-v25-rotation-preview-fix';
+const CACHE_NAME = 'pdf-dark-mode-v26-crypto-fix';
 
 self.addEventListener('install', (event) => {
     self.skipWaiting();

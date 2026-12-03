@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { encryptPDF } from '@pdfsmaller/pdf-encrypt';
+import { fullEncryptPDF } from '../../shared/customPdfEncrypt';
 import { PDFDocument } from 'pdf-lib';
 import { pdfjs } from 'react-pdf';
 import { fullDecryptPDF } from '../../shared/customPdfDecrypt';
@@ -339,7 +339,7 @@ export async function protectPdfWeb(
 ): Promise<PdfOperationResult> {
     try {
         const bytes = new Uint8Array(await file.arrayBuffer());
-        const encrypted = await encryptPDF(bytes, password);
+        const encrypted = await fullEncryptPDF(bytes, password);
         return toPdfResult(encrypted, outputFilename);
     } catch (error) {
         return {
