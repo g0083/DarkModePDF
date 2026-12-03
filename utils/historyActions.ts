@@ -3,7 +3,12 @@ import type { Router } from 'expo-router';
 import * as Sharing from 'expo-sharing';
 import type { TFunction } from 'i18next';
 import { Alert } from 'react-native';
-import { SettingsStorage, type HistoryItem } from './settingsStorage';
+import {
+    readImageManifest,
+    SettingsStorage,
+    writeImageManifest,
+    type HistoryItem,
+} from './settingsStorage';
 
 export async function previewHistoryItem(
     item: HistoryItem,
@@ -12,30 +17,41 @@ export async function previewHistoryItem(
     onItemRemoved?: () => void
 ) {
     try {
-        if (item.fileType === 'image' && item.images && item.images.length > 0) {
-            const existingImages = [];
-            for (const img of item.images) {
-                try {
-                    const info = await FileSystem.getInfoAsync(img.uri);
-                    if (info.exists) {
-                        existingImages.push(img);
-                    }
-                } catch {
-                    // skip inaccessible image
-                }
-            }
+        if (item.fileType === 'image') {
+            const sourceImages = item.imagesManifestPath
+                ? await readImageManifest(item.imagesManifestPath)
+                : item.images || [];
 
-            if (existingImages.length > 0) {
-                router.push({
-                    pathname: '/image-result' as any,
-                    params: {
-                        images: JSON.stringify(existingImages),
-                        format: item.format || 'jpeg',
-                        quality: String(item.quality ?? 85),
-                        fromHistory: 'true',
-                    },
-                });
-                return;
+            if (sourceImages.length > 0) {
+                const existingImages = [];
+                for (const img of sourceImages) {
+                    try {
+                        const info = await FileSystem.getInfoAsync(img.uri);
+                        if (info.exists) {
+                            existingImages.push(img);
+                        }
+                    } catch {
+                        // skip inaccessible image
+                    }
+                }
+
+                if (existingImages.length > 0) {
+                    const manifestUri =
+                        item.imagesManifestPath && existingImages.length === sourceImages.length
+                            ? item.imagesManifestPath
+                            : await writeImageManifest(existingImages);
+
+                    router.push({
+                        pathname: '/image-result' as any,
+                        params: {
+                            manifestUri,
+                            format: item.format || 'jpeg',
+                            quality: String(item.quality ?? 85),
+                            fromHistory: 'true',
+                        },
+                    });
+                    return;
+                }
             }
 
             promptRemoveMissingEntry(item, t, onItemRemoved);
@@ -67,10 +83,18 @@ export async function shareHistoryItem(
     onItemRemoved?: () => void
 ) {
     try {
-        const targetPath =
-            item.fileType === 'image' && item.images && item.images.length > 0
-                ? item.images[0].uri
-                : item.path;
+        let targetPath = item.path;
+        let mimeType = 'application/pdf';
+
+        if (item.fileType === 'image') {
+            const sourceImages = item.imagesManifestPath
+                ? await readImageManifest(item.imagesManifestPath)
+                : item.images || [];
+            if (sourceImages.length > 0) {
+                targetPath = sourceImages[0].uri;
+                mimeType = sourceImages[0].mimeType;
+            }
+        }
 
         const fileInfo = await FileSystem.getInfoAsync(targetPath);
         if (!fileInfo.exists) {
@@ -82,11 +106,6 @@ export async function shareHistoryItem(
             Alert.alert(t('error'), t('sharingNotAvailable'));
             return;
         }
-
-        const mimeType =
-            item.fileType === 'image' && item.images && item.images.length > 0
-                ? item.images[0].mimeType
-                : 'application/pdf';
 
         await Sharing.shareAsync(targetPath, {
             mimeType,

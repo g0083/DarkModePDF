@@ -6,11 +6,13 @@ import {
     PDFDict,
     PDFDocument,
     PDFName,
+    PDFNumber,
     PDFRawStream,
     PDFRef,
 } from 'pdf-lib';
 
 export type CoreProgressCallback = (current: number, total: number) => void;
+export type ColorSpaceKind = 'gray' | 'rgb' | 'cmyk' | 'other';
 
 /**
  * Fast zero-copy Uint8Array -> Latin-1 binary string conversion.
@@ -37,11 +39,115 @@ export const binaryStringToUint8Array = (str: string): Uint8Array => {
 const clamp01 = (n: number) => Math.max(0, Math.min(1, n));
 const invertNum = (n: number) => clamp01(1.0 - n).toFixed(4);
 
+const cmykToInvertedRgb = (c: number, m: number, y: number, k: number): [string, string, string] => {
+    const cc = clamp01(c);
+    const mm = clamp01(m);
+    const yy = clamp01(y);
+    const kk = clamp01(k);
+    const r = (1 - cc) * (1 - kk);
+    const g = (1 - mm) * (1 - kk);
+    const b = (1 - yy) * (1 - kk);
+    return [invertNum(r), invertNum(g), invertNum(b)];
+};
+
+const cmykToInvertedCmyk = (
+    c: number,
+    m: number,
+    y: number,
+    k: number
+): [string, string, string, string] => {
+    const cc = clamp01(c);
+    const mm = clamp01(m);
+    const yy = clamp01(y);
+    const kk = clamp01(k);
+    const rInv = clamp01(1 - (1 - cc) * (1 - kk));
+    const gInv = clamp01(1 - (1 - mm) * (1 - kk));
+    const bInv = clamp01(1 - (1 - yy) * (1 - kk));
+    const kOut = 1 - Math.max(rInv, gInv, bInv);
+    if (kOut >= 0.9999) {
+        return ['0.0000', '0.0000', '0.0000', '1.0000'];
+    }
+    const denom = 1 - kOut;
+    const cOut = clamp01((1 - rInv - kOut) / denom);
+    const mOut = clamp01((1 - gInv - kOut) / denom);
+    const yOut = clamp01((1 - bInv - kOut) / denom);
+    return [cOut.toFixed(4), mOut.toFixed(4), yOut.toFixed(4), clamp01(kOut).toFixed(4)];
+};
+
+const classifyColorSpaceObject = (csRaw: any, context: any): ColorSpaceKind => {
+    const csObj = csRaw ? context.lookup(csRaw) : null;
+    if (!csObj) return 'other';
+
+    if (csObj instanceof PDFArray) {
+        const firstRaw = csObj.get(0);
+        const first = firstRaw ? context.lookup(firstRaw) : null;
+        const csType = first?.toString?.() ?? '';
+        if (csType === '/CalGray') return 'gray';
+        if (csType === '/CalRGB') return 'rgb';
+        if (csType === '/ICCBased') {
+            const profile = context.lookup(csObj.get(1)) as any;
+            const nRaw = profile?.dict?.get(PDFName.of('N'));
+            const nObj = nRaw ? context.lookup(nRaw) : null;
+            const n = nObj instanceof PDFNumber ? nObj.asNumber() : nObj?.asNumber?.();
+            if (n === 1) return 'gray';
+            if (n === 3) return 'rgb';
+            if (n === 4) return 'cmyk';
+            return 'other';
+        }
+        return 'other';
+    }
+
+    const csName = csObj.toString?.() ?? '';
+    if (csName === '/DeviceGray' || csName === '/CalGray') return 'gray';
+    if (csName === '/DeviceRGB' || csName === '/CalRGB') return 'rgb';
+    if (csName === '/DeviceCMYK') return 'cmyk';
+    return 'other';
+};
+
+export const extractResourceColorSpaces = (
+    resources: PDFDict | undefined,
+    context: any
+): Map<string, ColorSpaceKind> => {
+    const map = new Map<string, ColorSpaceKind>();
+    if (!resources) return map;
+    const csDictRaw = resources.get(PDFName.of('ColorSpace'));
+    const csDict = csDictRaw ? context.lookup(csDictRaw) : null;
+    if (!(csDict instanceof PDFDict)) return map;
+
+    for (const key of csDict.keys()) {
+        const name = key.toString();
+        map.set(name, classifyColorSpaceObject(csDict.get(key), context));
+    }
+    return map;
+};
+
+const resolveNamedColorSpace = (
+    name: string,
+    resourceMap?: Map<string, ColorSpaceKind>
+): ColorSpaceKind => {
+    if (name === '/DeviceGray' || name === '/CalGray') return 'gray';
+    if (name === '/DeviceRGB' || name === '/CalRGB') return 'rgb';
+    if (name === '/DeviceCMYK') return 'cmyk';
+    if (
+        name === '/Indexed' ||
+        name === '/Separation' ||
+        name === '/DeviceN' ||
+        name === '/Lab' ||
+        name === '/Pattern'
+    ) {
+        return 'other';
+    }
+    return resourceMap?.get(name) ?? 'other';
+};
+
 /**
  * Tokenizer-based PDF content stream color inverter.
  * Shared between Mobile (React Native) and Web/PWA.
  */
-export const invertContentStreamColors = (text: string): { text: string; changed: boolean } => {
+export const invertContentStreamColors = (
+    text: string,
+    resourceColorSpaces?: Map<string, ColorSpaceKind>
+): { text: string; changed: boolean } => {
     const len = text.length;
     const out: string[] = [];
     let lastEmit = 0;
@@ -54,6 +160,13 @@ export const invertContentStreamColors = (text: string): { text: string; changed
         val: number;
     }
     const numStack: NumToken[] = [];
+    let lastName = '';
+    let inInlineImageHeader = false;
+
+    // Graphics state stack tracking active fill/stroke color spaces
+    let fillCS: ColorSpaceKind = 'gray';
+    let strokeCS: ColorSpaceKind = 'gray';
+    const gsStack: Array<{ fillCS: ColorSpaceKind; strokeCS: ColorSpaceKind }> = [];
 
     const isWhitespace = (c: number) =>
         c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 0;
@@ -68,6 +181,51 @@ export const invertContentStreamColors = (text: string): { text: string; changed
         c === 125 ||
         c === 47 ||
         c === 37;
+
+    const findInlineImageEnd = (startIdx: number): number => {
+        // After 'ID', PDF spec allows a single whitespace byte (or CRLF) before binary payload.
+        let pos = startIdx;
+        if (pos < len) {
+            if (text.charCodeAt(pos) === 13 && pos + 1 < len && text.charCodeAt(pos + 1) === 10) {
+                pos += 2;
+            } else if (isWhitespace(text.charCodeAt(pos))) {
+                pos += 1;
+            }
+        }
+
+        let searchFrom = pos;
+        while (searchFrom < len) {
+            const candidate = text.indexOf('EI', searchFrom);
+            if (candidate === -1) return len;
+
+            const prevOk = candidate === pos || isWhitespace(text.charCodeAt(candidate - 1));
+            const afterIdx = candidate + 2;
+            const nextOk =
+                afterIdx >= len ||
+                isWhitespace(text.charCodeAt(afterIdx)) ||
+                isDelimiter(text.charCodeAt(afterIdx));
+
+            if (prevOk && nextOk) {
+                // Verify the next few non-whitespace characters look like ASCII PDF syntax, not raw binary
+                let probe = afterIdx;
+                while (probe < len && isWhitespace(text.charCodeAt(probe))) probe++;
+                let looksAscii = true;
+                const checkEnd = Math.min(len, probe + 6);
+                for (let k = probe; k < checkEnd; k++) {
+                    const ch = text.charCodeAt(k);
+                    if (ch > 126 || (ch < 32 && !isWhitespace(ch))) {
+                        looksAscii = false;
+                        break;
+                    }
+                }
+                if (looksAscii) {
+                    return afterIdx;
+                }
+            }
+            searchFrom = candidate + 2;
+        }
+        return len;
+    };
 
     while (i < len) {
         const c = text.charCodeAt(i);
@@ -129,6 +287,7 @@ export const invertContentStreamColors = (text: string): { text: string; changed
         // Name /...
         if (c === 47) {
             numStack.length = 0;
+            const nameStart = i;
             i++;
             while (
                 i < len &&
@@ -137,6 +296,7 @@ export const invertContentStreamColors = (text: string): { text: string; changed
             ) {
                 i++;
             }
+            lastName = text.slice(nameStart, i);
             continue;
         }
 
@@ -145,6 +305,27 @@ export const invertContentStreamColors = (text: string): { text: string; changed
             i++;
         }
         const tok = text.slice(start, i);
+
+        // Inline image state machine
+        if (tok === 'BI') {
+            inInlineImageHeader = true;
+            numStack.length = 0;
+            lastName = '';
+            continue;
+        }
+
+        if (tok === 'ID' && inInlineImageHeader) {
+            inInlineImageHeader = false;
+            numStack.length = 0;
+            lastName = '';
+            i = findInlineImageEnd(i);
+            continue;
+        }
+
+        if (inInlineImageHeader) {
+            numStack.length = 0;
+            continue;
+        }
 
         const first = tok.charCodeAt(0);
         const maybeNum =
@@ -158,10 +339,44 @@ export const invertContentStreamColors = (text: string): { text: string; changed
             }
         }
 
+        if (tok === 'q') {
+            gsStack.push({ fillCS, strokeCS });
+            numStack.length = 0;
+            lastName = '';
+            continue;
+        }
+
+        if (tok === 'Q') {
+            const prev = gsStack.pop();
+            if (prev) {
+                fillCS = prev.fillCS;
+                strokeCS = prev.strokeCS;
+            }
+            numStack.length = 0;
+            lastName = '';
+            continue;
+        }
+
+        if (tok === 'cs') {
+            fillCS = resolveNamedColorSpace(lastName, resourceColorSpaces);
+            numStack.length = 0;
+            lastName = '';
+            continue;
+        }
+
+        if (tok === 'CS') {
+            strokeCS = resolveNamedColorSpace(lastName, resourceColorSpaces);
+            numStack.length = 0;
+            lastName = '';
+            continue;
+        }
+
         if ((tok === 'rg' || tok === 'RG') && numStack.length >= 3) {
             const b = numStack[numStack.length - 1];
             const g = numStack[numStack.length - 2];
             const r = numStack[numStack.length - 3];
+            if (tok === 'rg') fillCS = 'rgb';
+            else strokeCS = 'rgb';
             out.push(
                 text.slice(lastEmit, r.start),
                 `${invertNum(r.val)} ${invertNum(g.val)} ${invertNum(b.val)} ${tok}`
@@ -169,15 +384,19 @@ export const invertContentStreamColors = (text: string): { text: string; changed
             lastEmit = i;
             changed = true;
             numStack.length = 0;
+            lastName = '';
             continue;
         }
 
         if ((tok === 'g' || tok === 'G') && numStack.length >= 1) {
             const v = numStack[numStack.length - 1];
+            if (tok === 'g') fillCS = 'gray';
+            else strokeCS = 'gray';
             out.push(text.slice(lastEmit, v.start), `${invertNum(v.val)} ${tok}`);
             lastEmit = i;
             changed = true;
             numStack.length = 0;
+            lastName = '';
             continue;
         }
 
@@ -186,23 +405,26 @@ export const invertContentStreamColors = (text: string): { text: string; changed
             const y = numStack[numStack.length - 2];
             const m = numStack[numStack.length - 3];
             const cy = numStack[numStack.length - 4];
-            out.push(
-                text.slice(lastEmit, cy.start),
-                `${clamp01(cy.val).toFixed(4)} ${clamp01(m.val).toFixed(4)} ${clamp01(y.val).toFixed(4)} ${invertNum(k.val)} ${tok}`
-            );
+            const [ir, ig, ib] = cmykToInvertedRgb(cy.val, m.val, y.val, k.val);
+            const rgbOp = tok === 'k' ? 'rg' : 'RG';
+            if (tok === 'k') fillCS = 'rgb';
+            else strokeCS = 'rgb';
+            out.push(text.slice(lastEmit, cy.start), `${ir} ${ig} ${ib} ${rgbOp}`);
             lastEmit = i;
             changed = true;
             numStack.length = 0;
+            lastName = '';
             continue;
         }
 
         if (tok === 'sc' || tok === 'SC' || tok === 'scn' || tok === 'SCN') {
-            if (numStack.length === 1) {
+            const activeCS = tok === 'sc' || tok === 'scn' ? fillCS : strokeCS;
+            if (activeCS === 'gray' && numStack.length === 1) {
                 const v = numStack[0];
                 out.push(text.slice(lastEmit, v.start), `${invertNum(v.val)} ${tok}`);
                 lastEmit = i;
                 changed = true;
-            } else if (numStack.length === 3) {
+            } else if (activeCS === 'rgb' && numStack.length === 3) {
                 const [r, g, b] = numStack;
                 out.push(
                     text.slice(lastEmit, r.start),
@@ -210,27 +432,20 @@ export const invertContentStreamColors = (text: string): { text: string; changed
                 );
                 lastEmit = i;
                 changed = true;
-            } else if (numStack.length === 4) {
+            } else if (activeCS === 'cmyk' && numStack.length === 4) {
                 const [cy, m, y, k] = numStack;
-                out.push(
-                    text.slice(lastEmit, cy.start),
-                    `${clamp01(cy.val).toFixed(4)} ${clamp01(m.val).toFixed(4)} ${clamp01(y.val).toFixed(4)} ${invertNum(k.val)} ${tok}`
-                );
+                const [ic, im, iy, ik] = cmykToInvertedCmyk(cy.val, m.val, y.val, k.val);
+                out.push(text.slice(lastEmit, cy.start), `${ic} ${im} ${iy} ${ik} ${tok}`);
                 lastEmit = i;
                 changed = true;
             }
             numStack.length = 0;
-            continue;
-        }
-
-        if (tok === 'ID') {
-            numStack.length = 0;
-            const eiIdx = text.indexOf('EI', i);
-            if (eiIdx !== -1) i = eiIdx + 2;
+            lastName = '';
             continue;
         }
 
         numStack.length = 0;
+        lastName = '';
     }
 
     if (!changed) return { text, changed: false };
@@ -238,22 +453,47 @@ export const invertContentStreamColors = (text: string): { text: string; changed
     return { text: out.join(''), changed: true };
 };
 
-const getStreamFilterNames = (dict: PDFDict): string[] => {
-    const filter = dict.get(PDFName.of('Filter'));
+const getStreamFilterNames = (dict: PDFDict, context?: any): string[] => {
+    const rawFilter = dict.get(PDFName.of('Filter'));
+    if (!rawFilter) return [];
+    const filter = context ? context.lookup(rawFilter) : rawFilter;
     if (!filter) return [];
     if (filter instanceof PDFArray) {
-        return filter.asArray().map((f) => f.toString());
+        return filter.asArray().map((f) => {
+            const resolved = context ? context.lookup(f) : f;
+            return resolved ? resolved.toString() : f.toString();
+        });
     }
     return [filter.toString()];
 };
 
-export const getRawDecompressedBytes = (stream: any): Uint8Array | null => {
+const hasUnsupportedFlatePredictor = (dict: PDFDict, context?: any): boolean => {
+    const rawParms = dict.get(PDFName.of('DecodeParms'));
+    if (!rawParms) return false;
+    const parms = context ? context.lookup(rawParms) : rawParms;
+    if (!parms) return false;
+
+    const checkDict = (d: any): boolean => {
+        if (!(d instanceof PDFDict)) return false;
+        const rawPred = d.get(PDFName.of('Predictor'));
+        const pred = rawPred && context ? context.lookup(rawPred) : rawPred;
+        const predVal = pred instanceof PDFNumber ? pred.asNumber() : (pred as any)?.asNumber?.();
+        return typeof predVal === 'number' && predVal > 1;
+    };
+
+    if (parms instanceof PDFArray) {
+        return parms.asArray().some((item) => checkDict(context ? context.lookup(item) : item));
+    }
+    return checkDict(parms);
+};
+
+export const getRawDecompressedBytes = (stream: any, context?: any): Uint8Array | null => {
     try {
         if (!stream || !stream.getContents) return null;
         const bytes: Uint8Array = stream.getContents();
         if (!bytes || bytes.length === 0) return null;
 
-        const filters = stream.dict ? getStreamFilterNames(stream.dict) : [];
+        const filters = stream.dict ? getStreamFilterNames(stream.dict, context) : [];
         if (filters.length === 0) {
             if (bytes.length > 2 && bytes[0] === 0x78) {
                 try {
@@ -264,7 +504,10 @@ export const getRawDecompressedBytes = (stream: any): Uint8Array | null => {
             }
             return bytes;
         }
-        if (filters.length === 1 && filters[0] === '/FlateDecode') {
+        if (filters.length === 1 && (filters[0] === '/FlateDecode' || filters[0] === '/Fl')) {
+            if (stream.dict && hasUnsupportedFlatePredictor(stream.dict, context)) {
+                return null;
+            }
             try {
                 return pako.inflate(bytes);
             } catch {
@@ -282,26 +525,18 @@ export const setInvertedDecodeArray = (imageStream: any, context: any) => {
         const dict = imageStream.dict;
         if (!dict) return;
 
-        const imageMask = dict.get(PDFName.of('ImageMask'));
+        const imageMaskRaw = dict.get(PDFName.of('ImageMask'));
+        const imageMask = imageMaskRaw ? context.lookup(imageMaskRaw) : null;
         if (imageMask && imageMask.toString() === 'true') return;
 
         const csRaw = dict.get(PDFName.of('ColorSpace'));
-        const csObj = csRaw ? context.lookup(csRaw) : null;
-        let numComponents = 3;
-
-        if (csObj instanceof PDFArray) {
-            const csType = csObj.get(0)?.toString();
-            if (csType === '/Indexed') return;
-            if (csType === '/ICCBased') {
-                const profile = context.lookup(csObj.get(1)) as any;
-                const nVal = profile?.dict?.get(PDFName.of('N'));
-                numComponents = nVal?.asNumber ? nVal.asNumber() : 3;
-            }
-        } else if (csObj) {
-            const csName = csObj.toString();
-            if (csName === '/DeviceGray') numComponents = 1;
-            else if (csName === '/DeviceCMYK') numComponents = 4;
-        }
+        const csKind = classifyColorSpaceObject(csRaw, context);
+        // Only safely invert DeviceGray/CalGray/1-ch ICC and DeviceRGB/CalRGB/3-ch ICC images.
+        // Skipping Indexed, Separation, Lab, DeviceN, Pattern, CMYK, and unknown spaces prevents corruption.
+        let numComponents = 0;
+        if (csKind === 'gray') numComponents = 1;
+        else if (csKind === 'rgb') numComponents = 3;
+        else return;
 
         const decodeRaw = dict.get(PDFName.of('Decode'));
         const decodeObj = decodeRaw ? context.lookup(decodeRaw) : null;
@@ -309,9 +544,12 @@ export const setInvertedDecodeArray = (imageStream: any, context: any) => {
 
         if (decodeObj instanceof PDFArray) {
             const arr = decodeObj.asArray();
+            if (arr.length !== numComponents * 2) return;
             for (let k = 0; k < arr.length; k += 2) {
-                const min = (arr[k] as any)?.asNumber?.() ?? 0;
-                const max = (arr[k + 1] as any)?.asNumber?.() ?? 1;
+                const minObj = context.lookup(arr[k]) as any;
+                const maxObj = context.lookup(arr[k + 1]) as any;
+                const min = minObj?.asNumber?.() ?? 0;
+                const max = maxObj?.asNumber?.() ?? 1;
                 newDecode.push(max, min);
             }
         } else {
@@ -348,12 +586,23 @@ export const processResourcesXObjects = (
         const xObj = pdfDoc.context.lookup(xRef) as any;
         if (!xObj || !xObj.dict) continue;
 
-        const subtype = xObj.dict.get(PDFName.of('Subtype'))?.toString();
+        const subtypeRaw = xObj.dict.get(PDFName.of('Subtype'));
+        const subtype = (subtypeRaw ? pdfDoc.context.lookup(subtypeRaw) : null)?.toString();
         if (subtype === '/Form') {
-            const xBytes = getRawDecompressedBytes(xObj);
+            const nestedResRaw = xObj.dict.get(PDFName.of('Resources'));
+            const nestedRes = nestedResRaw ? pdfDoc.context.lookup(nestedResRaw) : null;
+            const formColorSpaces =
+                nestedRes instanceof PDFDict
+                    ? extractResourceColorSpaces(nestedRes, pdfDoc.context)
+                    : undefined;
+
+            const xBytes = getRawDecompressedBytes(xObj, pdfDoc.context);
             if (xBytes) {
                 const xStr = uint8ArrayToBinaryString(xBytes);
-                const { text: xInverted, changed } = invertContentStreamColors(xStr);
+                const { text: xInverted, changed } = invertContentStreamColors(
+                    xStr,
+                    formColorSpaces
+                );
                 if (changed) {
                     const compressed = pako.deflate(binaryStringToUint8Array(xInverted), {
                         level: 1,
@@ -371,14 +620,79 @@ export const processResourcesXObjects = (
                     }
                 }
             }
-            const nestedResRaw = xObj.dict.get(PDFName.of('Resources'));
-            const nestedRes = nestedResRaw ? pdfDoc.context.lookup(nestedResRaw) : null;
             if (nestedRes instanceof PDFDict) {
                 processResourcesXObjects(nestedRes, pdfDoc, invertImages, visitedRefs);
             }
         } else if (subtype === '/Image' && invertImages) {
             setInvertedDecodeArray(xObj, pdfDoc.context);
         }
+    }
+};
+
+/**
+ * Invert a single PDFPage in-place within an already-loaded PDFDocument.
+ * Used by both Web and Mobile pipelines.
+ */
+export const invertSinglePage = (
+    pdfDoc: PDFDocument,
+    page: any,
+    invertImages: boolean,
+    visitedXObjects: Set<string>
+): void => {
+    const resources = page.node.Resources();
+    const pageColorSpaces = extractResourceColorSpaces(resources, pdfDoc.context);
+
+    const contentsRef = page.node.get(PDFName.of('Contents'));
+    if (contentsRef) {
+        const contents = pdfDoc.context.lookup(contentsRef);
+        if (contents) {
+            const streamRefs = contents instanceof PDFArray ? contents.asArray() : [contents];
+
+            const parts: string[] = [];
+            let hasUnsupportedStream = false;
+
+            for (const ref of streamRefs) {
+                const stream = ref instanceof PDFRef ? pdfDoc.context.lookup(ref) : ref;
+                if (!stream || typeof (stream as any).getContents !== 'function') {
+                    continue;
+                }
+                const rawContents: Uint8Array | undefined = (stream as any).getContents();
+                if (!rawContents || rawContents.length === 0) {
+                    continue;
+                }
+                const bytes = getRawDecompressedBytes(stream, pdfDoc.context);
+                if (!bytes) {
+                    // Abort mutating this page's contents rather than silently dropping a stream
+                    hasUnsupportedStream = true;
+                    break;
+                }
+                parts.push(uint8ArrayToBinaryString(bytes));
+            }
+
+            if (parts.length > 0 && !hasUnsupportedStream) {
+                const { text: invertedText } = invertContentStreamColors(
+                    parts.join('\n'),
+                    pageColorSpaces
+                );
+
+                const cropBox = page.getCropBox() || page.getMediaBox();
+                const bgCmd = `q 0 0 0 rg 0 0 0 RG ${cropBox.x.toFixed(2)} ${cropBox.y.toFixed(2)} ${cropBox.width.toFixed(2)} ${cropBox.height.toFixed(2)} re f Q\n1 1 1 rg 1 1 1 RG\n`;
+                const finalRaw = binaryStringToUint8Array(bgCmd + invertedText);
+                const compressed = pako.deflate(finalRaw, { level: 1 });
+
+                const newStreamDict = pdfDoc.context.obj({
+                    Filter: PDFName.of('FlateDecode'),
+                    Length: compressed.length,
+                });
+                const newStream = PDFRawStream.of(newStreamDict, compressed);
+                const newStreamRef = pdfDoc.context.register(newStream);
+                page.node.set(PDFName.of('Contents'), newStreamRef);
+            }
+        }
+    }
+
+    if (resources) {
+        processResourcesXObjects(resources, pdfDoc, invertImages, visitedXObjects);
     }
 };
 
@@ -403,44 +717,7 @@ export async function invertPdfBytes(
             lastYield = Date.now();
         }
 
-        const page = pages[i];
-        page.node.delete(PDFName.of('Group'));
-
-        const contentsRef = page.node.get(PDFName.of('Contents'));
-        if (!contentsRef) continue;
-
-        const contents = pdfDoc.context.lookup(contentsRef);
-        if (!contents) continue;
-
-        const streamRefs = contents instanceof PDFArray ? contents.asArray() : [contents];
-
-        const parts: string[] = [];
-        for (const ref of streamRefs) {
-            const stream = ref instanceof PDFRef ? pdfDoc.context.lookup(ref) : ref;
-            const bytes = getRawDecompressedBytes(stream);
-            if (bytes) {
-                parts.push(uint8ArrayToBinaryString(bytes));
-            }
-        }
-        if (parts.length === 0) continue;
-
-        const { text: invertedText } = invertContentStreamColors(parts.join('\n'));
-
-        const cropBox = page.getCropBox() || page.getMediaBox();
-        const bgCmd = `q 0 0 0 rg 0 0 0 RG ${cropBox.x.toFixed(2)} ${cropBox.y.toFixed(2)} ${cropBox.width.toFixed(2)} ${cropBox.height.toFixed(2)} re f Q\n1 1 1 rg 1 1 1 RG\n`;
-        const finalRaw = binaryStringToUint8Array(bgCmd + invertedText);
-        const compressed = pako.deflate(finalRaw, { level: 1 });
-
-        const newStreamDict = pdfDoc.context.obj({
-            Filter: PDFName.of('FlateDecode'),
-            Length: compressed.length,
-        });
-        const newStream = PDFRawStream.of(newStreamDict, compressed);
-        const newStreamRef = pdfDoc.context.register(newStream);
-        page.node.set(PDFName.of('Contents'), newStreamRef);
-
-        const resources = page.node.Resources();
-        processResourcesXObjects(resources, pdfDoc, invertImages, visitedXObjects);
+        invertSinglePage(pdfDoc, pages[i], invertImages, visitedXObjects);
     }
 
     onProgress?.(pages.length, pages.length);
@@ -462,7 +739,7 @@ export async function mergePdfBytes(
         const total = doc.getPageCount();
         const requested = perFilePages?.[i];
         const indices =
-            requested && requested.length > 0
+            requested !== undefined
                 ? requested.map((p) => p - 1).filter((idx) => idx >= 0 && idx < total)
                 : doc.getPageIndices();
         if (indices.length === 0) continue;
@@ -508,7 +785,8 @@ export async function rotatePdfBytes(
     const doc = await PDFDocument.load(inputBytes, { updateMetadata: false });
     for (const page of doc.getPages()) {
         const current = page.getRotation().angle;
-        page.setRotation(degrees((current + angle) % 360));
+        const normalized = (((Math.round(current / 90) * 90 + angle) % 360) + 360) % 360;
+        page.setRotation(degrees(normalized));
     }
     return doc.save({ useObjectStreams: false });
 }

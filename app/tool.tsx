@@ -3,7 +3,7 @@ import * as DocumentPicker from 'expo-document-picker';
 import * as FileSystem from 'expo-file-system/legacy';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { PDFDocument } from 'pdf-lib';
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
     ActivityIndicator,
@@ -46,7 +46,7 @@ import {
     splitPdf,
     unlockPdf,
 } from '../utils/pdfUtils';
-import { SettingsStorage } from '../utils/settingsStorage';
+import { SettingsStorage, writeImageManifest } from '../utils/settingsStorage';
 
 const SCREEN_WIDTH = Dimensions.get('window').width;
 
@@ -90,6 +90,7 @@ export default function ToolScreen() {
     // Page preview modal state (used by split, pdf2image, and merge)
     const [previewModalPage, setPreviewModalPage] = useState<number | null>(null);
     const [previewModalFileUri, setPreviewModalFileUri] = useState<string | null>(null);
+    const [previewModalFileKey, setPreviewModalFileKey] = useState<string | null>(null);
     const [highResPreviewUri, setHighResPreviewUri] = useState<string | null>(null);
     const [isLoadingHighRes, setIsLoadingHighRes] = useState<boolean>(false);
 
@@ -105,6 +106,17 @@ export default function ToolScreen() {
         loading: boolean;
     }
     const [mergeMeta, setMergeMeta] = useState<Record<string, MergeFileMeta>>({});
+    const fileIdMapRef = useRef<WeakMap<DocumentPicker.DocumentPickerAsset, string>>(new WeakMap());
+    const fileIdCounterRef = useRef<number>(0);
+    const getFileKey = useCallback((file: DocumentPicker.DocumentPickerAsset) => {
+        let id = fileIdMapRef.current.get(file);
+        if (!id) {
+            fileIdCounterRef.current += 1;
+            id = `mfile_${fileIdCounterRef.current}`;
+            fileIdMapRef.current.set(file, id);
+        }
+        return id;
+    }, []);
 
     useEffect(() => {
         SettingsStorage.getDefaultMode().then(setConversionMode);
@@ -156,10 +168,11 @@ export default function ToolScreen() {
         if (files.length === 0) return;
 
         if (toolId === 'merge') {
-            const combined = [...selectedFiles, ...files];
+            const uniqueFiles = files.map((f) => ({ ...f }));
+            const combined = [...selectedFiles, ...uniqueFiles];
             setSelectedFiles(combined);
             updateOutputFilename('merged.pdf');
-            files.forEach((f) => loadMergeFileInfo(f.uri));
+            uniqueFiles.forEach((f) => loadMergeFileInfo(getFileKey(f), f.uri));
         } else if (toolId === 'darkmode' && selectedFiles.length > 0 && files.length > 0) {
             const combined = [...selectedFiles, ...files];
             setSelectedFiles(combined);
@@ -180,6 +193,12 @@ export default function ToolScreen() {
             setThumbnails([]);
             const base64 = await FileSystem.readAsStringAsync(uri, { encoding: 'base64' });
             const doc = await PDFDocument.load(base64, { ignoreEncryption: true });
+            if ((doc as any).isEncrypted === true) {
+                setIsLoadingPages(false);
+                setTotalPages(0);
+                Alert.alert(t('error'), t('pdfEncryptedError', { defaultValue: 'This PDF is password-protected. Please unlock it first.' }));
+                return;
+            }
             const count = doc.getPageCount();
             setTotalPages(count);
 
@@ -214,10 +233,10 @@ export default function ToolScreen() {
         }
     };
 
-    const loadMergeFileInfo = async (uri: string) => {
+    const loadMergeFileInfo = async (fileKey: string, uri: string) => {
         setMergeMeta((prev) => ({
             ...prev,
-            [uri]: {
+            [fileKey]: {
                 totalPages: 0,
                 thumbnails: [],
                 selectedPages: new Set(),
@@ -228,14 +247,21 @@ export default function ToolScreen() {
         try {
             const base64 = await FileSystem.readAsStringAsync(uri, { encoding: 'base64' });
             const doc = await PDFDocument.load(base64, { ignoreEncryption: true });
+            if ((doc as any).isEncrypted === true) {
+                setMergeMeta((prev) =>
+                    prev[fileKey] ? { ...prev, [fileKey]: { ...prev[fileKey], loading: false } } : prev
+                );
+                Alert.alert(t('error'), t('pdfEncryptedError', { defaultValue: 'This PDF is password-protected. Please unlock it first.' }));
+                return;
+            }
             const count = doc.getPageCount();
             const allPages = new Set<number>();
             for (let i = 1; i <= count; i++) allPages.add(i);
 
             setMergeMeta((prev) => ({
                 ...prev,
-                [uri]: {
-                    ...(prev[uri] || { thumbnails: [], expanded: true }),
+                [fileKey]: {
+                    ...(prev[fileKey] || { thumbnails: [], expanded: true }),
                     totalPages: count,
                     selectedPages: allPages,
                     loading: false,
@@ -251,7 +277,7 @@ export default function ToolScreen() {
                     if (i === 0 || (i + 1) % 3 === 0 || i === limit - 1) {
                         const snapshot = [...thumbs];
                         setMergeMeta((prev) =>
-                            prev[uri] ? { ...prev, [uri]: { ...prev[uri], thumbnails: snapshot } } : prev
+                            prev[fileKey] ? { ...prev, [fileKey]: { ...prev[fileKey], thumbnails: snapshot } } : prev
                         );
                     }
                 } catch {
@@ -261,7 +287,7 @@ export default function ToolScreen() {
         } catch (e) {
             console.warn('Could not parse merge PDF pages:', e);
             setMergeMeta((prev) =>
-                prev[uri] ? { ...prev, [uri]: { ...prev[uri], loading: false } } : prev
+                prev[fileKey] ? { ...prev, [fileKey]: { ...prev[fileKey], loading: false } } : prev
             );
         }
     };
@@ -295,13 +321,18 @@ export default function ToolScreen() {
         });
     };
 
-    const openPagePreview = async (pageNum: number, fileUriOverride?: string) => {
+    const openPagePreview = async (
+        pageNum: number,
+        fileKeyOverride?: string,
+        fileUriOverride?: string
+    ) => {
         const targetUri = fileUriOverride || selectedFiles[0]?.uri;
         if (!targetUri) return;
         setPreviewModalFileUri(targetUri);
+        setPreviewModalFileKey(fileKeyOverride || null);
         setPreviewModalPage(pageNum);
-        const initialThumb = fileUriOverride
-            ? mergeMeta[targetUri]?.thumbnails[pageNum - 1] || null
+        const initialThumb = fileKeyOverride
+            ? mergeMeta[fileKeyOverride]?.thumbnails[pageNum - 1] || null
             : thumbnails[pageNum - 1] || null;
         setHighResPreviewUri(initialThumb);
         setIsLoadingHighRes(true);
@@ -338,6 +369,16 @@ export default function ToolScreen() {
     };
 
     const removeFile = (index: number) => {
+        const removed = selectedFiles[index];
+        if (removed) {
+            const key = getFileKey(removed);
+            setMergeMeta((prev) => {
+                if (!(key in prev)) return prev;
+                const copy = { ...prev };
+                delete copy[key];
+                return copy;
+            });
+        }
         const next = selectedFiles.filter((_, i) => i !== index);
         setSelectedFiles(next);
         if (next.length > 0) {
@@ -435,7 +476,9 @@ export default function ToolScreen() {
                     if (imgResult.success && imgResult.images && imgResult.images.length > 0) {
                         setStatus(t('conversionComplete'));
 
-                        SettingsStorage.addToHistory({
+                        const manifestUri = await writeImageManifest(imgResult.images);
+
+                        await SettingsStorage.addToHistory({
                             filename:
                                 imgResult.images.length === 1
                                     ? imgResult.images[0].filename
@@ -445,7 +488,8 @@ export default function ToolScreen() {
                             path: imgResult.images[0].uri,
                             tool: 'pdf2image',
                             fileType: 'image',
-                            images: imgResult.images,
+                            imagesManifestPath: manifestUri,
+                            imageCount: imgResult.images.length,
                             format: imageFormat,
                             quality: imageQuality,
                         }).catch(console.error);
@@ -455,7 +499,7 @@ export default function ToolScreen() {
                             router.push({
                                 pathname: '/image-result' as any,
                                 params: {
-                                    images: JSON.stringify(imgResult.images),
+                                    manifestUri,
                                     format: imageFormat,
                                     quality: String(imageQuality),
                                 },
@@ -490,7 +534,7 @@ export default function ToolScreen() {
                         return;
                     }
                     const perFilePages = selectedFiles.map((f) => {
-                        const meta = mergeMeta[f.uri];
+                        const meta = mergeMeta[getFileKey(f)];
                         if (!meta || meta.totalPages === 0) return undefined;
                         return Array.from(meta.selectedPages).sort((a, b) => a - b);
                     });
@@ -576,7 +620,7 @@ export default function ToolScreen() {
                 if (res.success && res.uri) {
                     successCount++;
                     results.push({ filename: outName, uri: res.uri, success: true });
-                    SettingsStorage.addToHistory({
+                    await SettingsStorage.addToHistory({
                         filename: outName,
                         date: Date.now(),
                         mode: conversionMode,
@@ -751,7 +795,7 @@ export default function ToolScreen() {
 
                                     {selectedFiles.map((file, idx) => (
                                         <View
-                                            key={`${file.uri}-${idx}`}
+                                            key={getFileKey(file)}
                                             style={[
                                                 styles.mergeItemCard,
                                                 {
@@ -849,7 +893,8 @@ export default function ToolScreen() {
                                             </View>
                                             </View>
                                             {(() => {
-                                                const meta = mergeMeta[file.uri];
+                                                const fileKey = getFileKey(file);
+                                                const meta = mergeMeta[fileKey];
                                                 if (!meta) return null;
                                                 return (
                                                     <View
@@ -870,7 +915,7 @@ export default function ToolScreen() {
                                                                     : `全 ${meta.totalPages} ページ中 ${meta.selectedPages.size} ページ選択中`}
                                                             </Text>
                                                             <Pressable
-                                                                onPress={() => toggleMergeExpand(file.uri)}
+                                                                onPress={() => toggleMergeExpand(fileKey)}
                                                                 style={[
                                                                     styles.mergeToggleBtn,
                                                                     {
@@ -901,7 +946,7 @@ export default function ToolScreen() {
                                                                                 borderColor: theme.border,
                                                                             },
                                                                         ]}
-                                                                        onPress={() => setAllMergePages(file.uri, true)}
+                                                                        onPress={() => setAllMergePages(fileKey, true)}
                                                                         accessibilityRole="button"
                                                                     >
                                                                         <Text style={[styles.quickSelectText, { color: theme.text }]}>
@@ -916,7 +961,7 @@ export default function ToolScreen() {
                                                                                 borderColor: theme.border,
                                                                             },
                                                                         ]}
-                                                                        onPress={() => setAllMergePages(file.uri, false)}
+                                                                        onPress={() => setAllMergePages(fileKey, false)}
                                                                         accessibilityRole="button"
                                                                     >
                                                                         <Text style={[styles.quickSelectText, { color: theme.text }]}>
@@ -942,7 +987,7 @@ export default function ToolScreen() {
                                                                                     },
                                                                                 ]}
                                                                                 onPress={() =>
-                                                                                    toggleMergePageSelection(file.uri, pageNum)
+                                                                                    toggleMergePageSelection(fileKey, pageNum)
                                                                                 }
                                                                                 accessibilityRole="button"
                                                                             >
@@ -964,7 +1009,7 @@ export default function ToolScreen() {
                                                                                 <Pressable
                                                                                     style={styles.previewExpandBadge}
                                                                                     onPress={() =>
-                                                                                        openPagePreview(pageNum, file.uri)
+                                                                                        openPagePreview(pageNum, fileKey, file.uri)
                                                                                     }
                                                                                     hitSlop={6}
                                                                                     accessibilityRole="button"
@@ -2067,7 +2112,7 @@ export default function ToolScreen() {
                 visible={previewModalPage !== null}
                 transparent={true}
                 animationType="fade"
-                onRequestClose={() => setPreviewModalPage(null)}
+                onRequestClose={() => { setPreviewModalPage(null); setPreviewModalFileKey(null); setPreviewModalFileUri(null); }}
             >
                 <View
                     style={[
@@ -2085,7 +2130,7 @@ export default function ToolScreen() {
                         </Text>
                         <Pressable
                             style={styles.previewModalCloseBtn}
-                            onPress={() => setPreviewModalPage(null)}
+                            onPress={() => { setPreviewModalPage(null); setPreviewModalFileKey(null); setPreviewModalFileUri(null); }}
                             accessibilityRole="button"
                         >
                             <Ionicons name="close" size={22} color="#FFFFFF" />
@@ -2122,7 +2167,7 @@ export default function ToolScreen() {
                                     previewModalPage <= 1 && { opacity: 0.3 },
                                 ]}
                                 disabled={previewModalPage <= 1}
-                                onPress={() => openPagePreview(previewModalPage - 1, previewModalFileUri || undefined)}
+                                onPress={() => openPagePreview(previewModalPage - 1, previewModalFileKey || undefined, previewModalFileUri || undefined)}
                                 accessibilityRole="button"
                             >
                                 <Ionicons name="chevron-back" size={22} color="#FFFFFF" />
@@ -2131,7 +2176,9 @@ export default function ToolScreen() {
                             <Pressable
                                 style={[
                                     styles.previewToggleSelectBtn,
-                                    selectedPages.has(previewModalPage)
+                                    (toolId === 'merge' && previewModalFileKey
+                                        ? mergeMeta[previewModalFileKey]?.selectedPages.has(previewModalPage)
+                                        : selectedPages.has(previewModalPage))
                                         ? { backgroundColor: '#1C1C21', borderColor: '#3A3A44' }
                                         : {
                                               backgroundColor: theme.accent,
@@ -2139,8 +2186,8 @@ export default function ToolScreen() {
                                           },
                                 ]}
                                 onPress={() => {
-                                    if (toolId === 'merge' && previewModalFileUri) {
-                                        toggleMergePageSelection(previewModalFileUri, previewModalPage);
+                                    if (toolId === 'merge' && previewModalFileKey) {
+                                        toggleMergePageSelection(previewModalFileKey, previewModalPage);
                                     } else {
                                         togglePageSelection(previewModalPage);
                                     }
@@ -2149,8 +2196,8 @@ export default function ToolScreen() {
                             >
                                 <Ionicons
                                     name={
-                                        (toolId === 'merge' && previewModalFileUri
-                                            ? mergeMeta[previewModalFileUri]?.selectedPages.has(previewModalPage)
+                                        (toolId === 'merge' && previewModalFileKey
+                                            ? mergeMeta[previewModalFileKey]?.selectedPages.has(previewModalPage)
                                             : selectedPages.has(previewModalPage))
                                             ? 'close-circle-outline'
                                             : 'checkmark-circle-outline'
@@ -2159,8 +2206,8 @@ export default function ToolScreen() {
                                     color="#FFFFFF"
                                 />
                                 <Text style={styles.previewToggleSelectText}>
-                                    {(toolId === 'merge' && previewModalFileUri
-                                        ? mergeMeta[previewModalFileUri]?.selectedPages.has(previewModalPage)
+                                    {(toolId === 'merge' && previewModalFileKey
+                                        ? mergeMeta[previewModalFileKey]?.selectedPages.has(previewModalPage)
                                         : selectedPages.has(previewModalPage))
                                         ? t('deselectThisPage')
                                         : t('selectThisPage')}
@@ -2170,10 +2217,10 @@ export default function ToolScreen() {
                             <Pressable
                                 style={[
                                     styles.previewNavBtn,
-                                    previewModalPage >= (toolId === 'merge' && previewModalFileUri ? (mergeMeta[previewModalFileUri]?.totalPages || 0) : totalPages) && { opacity: 0.3 },
+                                    previewModalPage >= (toolId === 'merge' && previewModalFileKey ? (mergeMeta[previewModalFileKey]?.totalPages || 0) : totalPages) && { opacity: 0.3 },
                                 ]}
-                                disabled={previewModalPage >= (toolId === 'merge' && previewModalFileUri ? (mergeMeta[previewModalFileUri]?.totalPages || 0) : totalPages)}
-                                onPress={() => openPagePreview(previewModalPage + 1, previewModalFileUri || undefined)}
+                                disabled={previewModalPage >= (toolId === 'merge' && previewModalFileKey ? (mergeMeta[previewModalFileKey]?.totalPages || 0) : totalPages)}
+                                onPress={() => openPagePreview(previewModalPage + 1, previewModalFileKey || undefined, previewModalFileUri || undefined)}
                                 accessibilityRole="button"
                             >
                                 <Ionicons name="chevron-forward" size={22} color="#FFFFFF" />

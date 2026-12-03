@@ -1,4 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as FileSystem from 'expo-file-system/legacy';
 import type { GeneratedImageItem, ImageExportFormat } from './pdfUtils';
 
 export const KEYS = {
@@ -32,9 +33,40 @@ export interface HistoryItem {
     tool?: HistoryToolType;
     fileType?: 'pdf' | 'image';
     images?: GeneratedImageItem[];
+    imagesManifestPath?: string;
+    imageCount?: number;
     format?: ImageExportFormat;
     quality?: number;
 }
+
+const MANIFEST_DIR = `${FileSystem.documentDirectory}manifests/`;
+
+export const writeImageManifest = async (images: GeneratedImageItem[]): Promise<string> => {
+    await FileSystem.makeDirectoryAsync(MANIFEST_DIR, { intermediates: true });
+    const manifestPath = `${MANIFEST_DIR}img_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.json`;
+    await FileSystem.writeAsStringAsync(manifestPath, JSON.stringify(images), {
+        encoding: 'utf8',
+    });
+    return manifestPath;
+};
+
+export const readImageManifest = async (manifestPath: string): Promise<GeneratedImageItem[]> => {
+    try {
+        const raw = await FileSystem.readAsStringAsync(manifestPath, { encoding: 'utf8' });
+        const parsed = JSON.parse(raw);
+        return Array.isArray(parsed) ? parsed : [];
+    } catch {
+        return [];
+    }
+};
+
+// Serialize history mutations so concurrent batch addToHistory calls never overwrite each other
+let historyWriteQueue: Promise<void> = Promise.resolve();
+const enqueueHistoryWrite = (fn: () => Promise<void>): Promise<void> => {
+    const next = historyWriteQueue.then(fn, fn);
+    historyWriteQueue = next.catch(() => {});
+    return next;
+};
 
 export const SettingsStorage = {
     // Theme Preference
@@ -86,21 +118,41 @@ export const SettingsStorage = {
         }
     },
     addToHistory: async (item: Omit<HistoryItem, 'id'>) => {
-        const history = await SettingsStorage.getHistory();
-        const newItem: HistoryItem = {
-            ...item,
-            id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-        };
-        const newHistory = [newItem, ...history].slice(0, 50);
-        await AsyncStorage.setItem(KEYS.HISTORY, JSON.stringify(newHistory));
+        return enqueueHistoryWrite(async () => {
+            const history = await SettingsStorage.getHistory();
+            const newItem: HistoryItem = {
+                ...item,
+                id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+            };
+            const newHistory = [newItem, ...history].slice(0, 50);
+            await AsyncStorage.setItem(KEYS.HISTORY, JSON.stringify(newHistory));
+        });
     },
     removeHistoryItem: async (id: string) => {
-        const history = await SettingsStorage.getHistory();
-        const updated = history.filter((item) => item.id !== id);
-        await AsyncStorage.setItem(KEYS.HISTORY, JSON.stringify(updated));
+        return enqueueHistoryWrite(async () => {
+            const history = await SettingsStorage.getHistory();
+            const removed = history.find((item) => item.id === id);
+            if (removed?.imagesManifestPath) {
+                FileSystem.deleteAsync(removed.imagesManifestPath, { idempotent: true }).catch(
+                    () => {}
+                );
+            }
+            const updated = history.filter((item) => item.id !== id);
+            await AsyncStorage.setItem(KEYS.HISTORY, JSON.stringify(updated));
+        });
     },
     clearHistory: async () => {
-        await AsyncStorage.removeItem(KEYS.HISTORY);
+        return enqueueHistoryWrite(async () => {
+            const history = await SettingsStorage.getHistory();
+            for (const item of history) {
+                if (item.imagesManifestPath) {
+                    FileSystem.deleteAsync(item.imagesManifestPath, { idempotent: true }).catch(
+                        () => {}
+                    );
+                }
+            }
+            await AsyncStorage.removeItem(KEYS.HISTORY);
+        });
     },
 
     // Ad Free Mode
