@@ -452,14 +452,25 @@ export async function invertPdfBytes(
  */
 export async function mergePdfBytes(
     pdfInputs: (Uint8Array | ArrayBuffer)[],
-    onProgress?: CoreProgressCallback
+    onProgress?: CoreProgressCallback,
+    perFilePages?: (number[] | undefined)[]
 ): Promise<Uint8Array> {
     const merged = await PDFDocument.create();
     for (let i = 0; i < pdfInputs.length; i++) {
         onProgress?.(i + 1, pdfInputs.length);
         const doc = await PDFDocument.load(pdfInputs[i], { updateMetadata: false });
-        const copied = await merged.copyPages(doc, doc.getPageIndices());
+        const total = doc.getPageCount();
+        const requested = perFilePages?.[i];
+        const indices =
+            requested && requested.length > 0
+                ? requested.map((p) => p - 1).filter((idx) => idx >= 0 && idx < total)
+                : doc.getPageIndices();
+        if (indices.length === 0) continue;
+        const copied = await merged.copyPages(doc, indices);
         copied.forEach((p) => merged.addPage(p));
+    }
+    if (merged.getPageCount() === 0) {
+        throw new Error('No pages selected to merge.');
     }
     return merged.save({ useObjectStreams: false });
 }

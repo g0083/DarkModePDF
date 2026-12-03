@@ -172,7 +172,7 @@ export default function App() {
     // Navigation & global state
     const [view, setView] = useState<AppView>('home');
     const viewStackRef = useRef<AppView[]>(['home']);
-    const modalOpenRef = useRef<'page' | 'image' | null>(null);
+    const modalOpenRef = useRef<'page' | 'image' | 'batch' | null>(null);
 
     useEffect(() => {
         window.history.replaceState({ appView: 'home', depth: 0, modal: null }, '');
@@ -190,7 +190,7 @@ export default function App() {
         window.scrollTo({ top: 0 });
     }, []);
 
-    const pushModalState = useCallback((kind: 'page' | 'image') => {
+    const pushModalState = useCallback((kind: 'page' | 'image' | 'batch') => {
         if (modalOpenRef.current === null) {
             const stack = viewStackRef.current;
             window.history.pushState(
@@ -215,11 +215,19 @@ export default function App() {
             if (modalOpenRef.current === 'page') {
                 modalOpenRef.current = null;
                 setPreviewModalPage(null);
+        setPreviewModalFile(null);
+        setBatchPreviewFile(null);
+        setMergeMeta({});
                 return;
             }
             if (modalOpenRef.current === 'image') {
                 modalOpenRef.current = null;
                 setImageModalIdx(null);
+                return;
+            }
+            if (modalOpenRef.current === 'batch') {
+                modalOpenRef.current = null;
+                setBatchPreviewFile(null);
                 return;
             }
             const stack = viewStackRef.current;
@@ -259,7 +267,23 @@ export default function App() {
     const [thumbnails, setThumbnails] = useState<Record<number, string>>({});
     const [isLoadingPages, setIsLoadingPages] = useState<boolean>(false);
     const [previewModalPage, setPreviewModalPage] = useState<number | null>(null);
+    const [previewModalFile, setPreviewModalFile] = useState<File | null>(null);
     const [highResPreviewUrl, setHighResPreviewUrl] = useState<string | null>(null);
+
+    // Batch Dark Mode full-screen horizontal preview modal
+    const [batchPreviewFile, setBatchPreviewFile] = useState<File | null>(null);
+    const [batchPreviewUrl, setBatchPreviewUrl] = useState<string | null>(null);
+
+    // Per-file page selection metadata for Merge
+    interface WebMergeFileMeta {
+        totalPages: number;
+        thumbnails: Record<number, string>;
+        selectedPages: Set<number>;
+        expanded: boolean;
+        loading: boolean;
+    }
+    const [mergeMeta, setMergeMeta] = useState<Record<string, WebMergeFileMeta>>({});
+    const getFileKey = (f: File) => `${f.name}_${f.size}_${f.lastModified}`;
 
     // Processing & error feedback
     const [isProcessing, setIsProcessing] = useState<boolean>(false);
@@ -347,6 +371,16 @@ export default function App() {
         return () => URL.revokeObjectURL(url);
     }, [selectedFiles]);
 
+    useEffect(() => {
+        if (!batchPreviewFile) {
+            setBatchPreviewUrl(null);
+            return;
+        }
+        const url = URL.createObjectURL(batchPreviewFile);
+        setBatchPreviewUrl(url);
+        return () => URL.revokeObjectURL(url);
+    }, [batchPreviewFile]);
+
     const handleThemeChange = (pref: ThemePreference) => {
         setThemePref(pref);
         WebSettings.setThemePreference(pref);
@@ -409,6 +443,9 @@ export default function App() {
         setThumbnails({});
         setIsLoadingPages(false);
         setPreviewModalPage(null);
+        setPreviewModalFile(null);
+        setBatchPreviewFile(null);
+        setMergeMeta({});
         setHighResPreviewUrl(null);
         setProgressText('');
         setErrorMsg(null);
@@ -450,6 +487,65 @@ export default function App() {
         }
     }, [t.failedLoadPdf]);
 
+    const loadMergeFilePages = useCallback(async (file: File) => {
+        const key = getFileKey(file);
+        setMergeMeta((prev) => ({
+            ...prev,
+            [key]: {
+                totalPages: 0,
+                thumbnails: {},
+                selectedPages: new Set(),
+                expanded: true,
+                loading: true,
+            },
+        }));
+        try {
+            let initialized = false;
+            const total = await renderPdfThumbnailsWeb(
+                file,
+                (idx, dataUrl, count) => {
+                    setMergeMeta((prev) => {
+                        const cur = prev[key] || {
+                            totalPages: count,
+                            thumbnails: {},
+                            selectedPages: new Set<number>(),
+                            expanded: true,
+                            loading: false,
+                        };
+                        let sel = cur.selectedPages;
+                        if (!initialized) {
+                            initialized = true;
+                            sel = new Set<number>();
+                            for (let p = 1; p <= count; p++) sel.add(p);
+                        }
+                        return {
+                            ...prev,
+                            [key]: {
+                                ...cur,
+                                totalPages: count,
+                                selectedPages: sel,
+                                thumbnails: { ...cur.thumbnails, [idx]: dataUrl },
+                                loading: false,
+                            },
+                        };
+                    });
+                },
+                40
+            );
+            setMergeMeta((prev) =>
+                prev[key]
+                    ? { ...prev, [key]: { ...prev[key], totalPages: total, loading: false } }
+                    : prev
+            );
+        } catch (err) {
+            console.warn('Merge thumbnail error:', err);
+            setMergeMeta((prev) =>
+                prev[key] ? { ...prev, [key]: { ...prev[key], loading: false } } : prev
+            );
+        }
+    }, []);
+
+
     const handleFilesChosen = useCallback(
         (incoming: File[]) => {
             if (incoming.length === 0) return;
@@ -463,8 +559,15 @@ export default function App() {
                     }
                     return combined;
                 });
+                incoming.forEach((f) => loadMergeFilePages(f));
+            } else if (activeTool === 'darkmode') {
+                setSelectedFiles((prev) => {
+                    const combined = prev.length > 0 ? [...prev, ...incoming] : incoming;
+                    setOutputFilename(computeDefaultFilename('darkmode', combined[0].name));
+                    return combined;
+                });
             } else {
-                const chosen = activeTool === 'darkmode' ? incoming : [incoming[0]];
+                const chosen = [incoming[0]];
                 setSelectedFiles(chosen);
                 setOutputFilename(computeDefaultFilename(activeTool, chosen[0].name));
                 if (activeTool === 'split' || activeTool === 'pdf2image') {
@@ -472,7 +575,7 @@ export default function App() {
                 }
             }
         },
-        [activeTool, computeDefaultFilename, loadPagesForFile]
+        [activeTool, computeDefaultFilename, loadPagesForFile, loadMergeFilePages]
     );
 
     const { getRootProps, getInputProps, isDragActive, open: openFileDialog } = useDropzone({
@@ -483,13 +586,51 @@ export default function App() {
         noKeyboard: true,
     });
 
-    const openPagePreview = async (pageNum: number) => {
-        if (!selectedFiles[0]) return;
+
+    const toggleMergeExpand = (file: File) => {
+        const key = getFileKey(file);
+        setMergeMeta((prev) =>
+            prev[key] ? { ...prev, [key]: { ...prev[key], expanded: !prev[key].expanded } } : prev
+        );
+    };
+
+    const toggleMergePageSelection = (file: File, pageNum: number) => {
+        const key = getFileKey(file);
+        setMergeMeta((prev) => {
+            const cur = prev[key];
+            if (!cur) return prev;
+            const next = new Set(cur.selectedPages);
+            if (next.has(pageNum)) next.delete(pageNum);
+            else next.add(pageNum);
+            return { ...prev, [key]: { ...cur, selectedPages: next } };
+        });
+    };
+
+    const setAllMergePages = (file: File, selectAll: boolean) => {
+        const key = getFileKey(file);
+        setMergeMeta((prev) => {
+            const cur = prev[key];
+            if (!cur) return prev;
+            const next = new Set<number>();
+            if (selectAll) {
+                for (let p = 1; p <= cur.totalPages; p++) next.add(p);
+            }
+            return { ...prev, [key]: { ...cur, selectedPages: next } };
+        });
+    };
+
+    const openPagePreview = async (pageNum: number, fileOverride?: File) => {
+        const targetFile = fileOverride || selectedFiles[0];
+        if (!targetFile) return;
         pushModalState('page');
+        setPreviewModalFile(targetFile);
         setPreviewModalPage(pageNum);
-        setHighResPreviewUrl(thumbnails[pageNum - 1] || null);
+        const initialThumb = fileOverride
+            ? mergeMeta[getFileKey(targetFile)]?.thumbnails[pageNum - 1] || null
+            : thumbnails[pageNum - 1] || null;
+        setHighResPreviewUrl(initialThumb);
         try {
-            const url = await renderSinglePagePreviewWeb(selectedFiles[0], pageNum);
+            const url = await renderSinglePagePreviewWeb(targetFile, pageNum);
             setHighResPreviewUrl(url);
         } catch {
             // fallback to thumbnail
@@ -644,7 +785,12 @@ export default function App() {
                     setIsProcessing(false);
                     return;
                 }
-                res = await mergePdfsWeb(selectedFiles, targetName, onProgress);
+                const perFilePages = selectedFiles.map((f) => {
+                    const meta = mergeMeta[getFileKey(f)];
+                    if (!meta || meta.totalPages === 0) return undefined;
+                    return Array.from(meta.selectedPages).sort((a, b) => a - b);
+                });
+                res = await mergePdfsWeb(selectedFiles, targetName, onProgress, perFilePages);
             } else if (activeTool === 'split') {
                 if (selectedPages.size === 0) {
                     setErrorMsg(t.errorSelectPages);
@@ -1194,72 +1340,196 @@ export default function App() {
                                     {selectedFiles.map((file, idx) => (
                                         <div
                                             key={`${file.name}-${idx}`}
-                                            className="rounded-2xl border p-3 flex items-center gap-3"
+                                            className="rounded-2xl border p-3 flex flex-col gap-3"
                                             style={{
                                                 backgroundColor: 'var(--surface)',
                                                 borderColor: 'var(--border)',
                                             }}
                                         >
-                                            <div
-                                                className="w-7 h-7 rounded-lg flex items-center justify-center text-xs font-extrabold shrink-0"
-                                                style={{
-                                                    backgroundColor: 'var(--accent)',
-                                                    color: 'var(--accent-on)',
-                                                }}
-                                            >
-                                                {idx + 1}
-                                            </div>
-                                            <div className="flex-1 min-w-0">
-                                                <p
-                                                    className="text-sm font-semibold truncate"
-                                                    style={{ color: 'var(--text)' }}
-                                                >
-                                                    {file.name}
-                                                </p>
-                                                <p
-                                                    className="text-[11px]"
-                                                    style={{ color: 'var(--text-muted)' }}
-                                                >
-                                                    {(file.size / (1024 * 1024)).toFixed(2)} MB
-                                                </p>
-                                            </div>
-                                            <div className="flex items-center gap-1.5">
-                                                <button
-                                                    type="button"
-                                                    onClick={() => moveFile(idx, 'up')}
-                                                    disabled={idx === 0}
-                                                    className="w-8 h-8 rounded-lg flex items-center justify-center disabled:opacity-30"
+                                            <div className="flex items-center gap-3">
+                                                <div
+                                                    className="w-7 h-7 rounded-lg flex items-center justify-center text-xs font-extrabold shrink-0"
                                                     style={{
-                                                        backgroundColor: 'var(--surface-elevated)',
-                                                        color: 'var(--text)',
+                                                        backgroundColor: 'var(--accent)',
+                                                        color: 'var(--accent-on)',
                                                     }}
                                                 >
-                                                    <Icons.ChevronUp className="w-4 h-4" />
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    onClick={() => moveFile(idx, 'down')}
-                                                    disabled={idx === selectedFiles.length - 1}
-                                                    className="w-8 h-8 rounded-lg flex items-center justify-center disabled:opacity-30"
-                                                    style={{
-                                                        backgroundColor: 'var(--surface-elevated)',
-                                                        color: 'var(--text)',
-                                                    }}
-                                                >
-                                                    <Icons.ChevronDown className="w-4 h-4" />
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    onClick={() => removeFile(idx)}
-                                                    className="w-8 h-8 rounded-lg flex items-center justify-center"
-                                                    style={{
-                                                        backgroundColor: 'var(--danger-soft)',
-                                                        color: 'var(--danger)',
-                                                    }}
-                                                >
-                                                    <Icons.Close className="w-4 h-4" />
-                                                </button>
+                                                    {idx + 1}
+                                                </div>
+                                                <div className="flex-1 min-w-0">
+                                                    <p
+                                                        className="text-sm font-semibold truncate"
+                                                        style={{ color: 'var(--text)' }}
+                                                    >
+                                                        {file.name}
+                                                    </p>
+                                                    <p
+                                                        className="text-[11px]"
+                                                        style={{ color: 'var(--text-muted)' }}
+                                                    >
+                                                        {(file.size / (1024 * 1024)).toFixed(2)} MB
+                                                    </p>
+                                                </div>
+                                                <div className="flex items-center gap-1.5">
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => moveFile(idx, 'up')}
+                                                        disabled={idx === 0}
+                                                        className="w-8 h-8 rounded-lg flex items-center justify-center disabled:opacity-30"
+                                                        style={{
+                                                            backgroundColor: 'var(--surface-elevated)',
+                                                            color: 'var(--text)',
+                                                        }}
+                                                    >
+                                                        <Icons.ChevronUp className="w-4 h-4" />
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => moveFile(idx, 'down')}
+                                                        disabled={idx === selectedFiles.length - 1}
+                                                        className="w-8 h-8 rounded-lg flex items-center justify-center disabled:opacity-30"
+                                                        style={{
+                                                            backgroundColor: 'var(--surface-elevated)',
+                                                            color: 'var(--text)',
+                                                        }}
+                                                    >
+                                                        <Icons.ChevronDown className="w-4 h-4" />
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => removeFile(idx)}
+                                                        className="w-8 h-8 rounded-lg flex items-center justify-center"
+                                                        style={{
+                                                            backgroundColor: 'var(--danger-soft)',
+                                                            color: 'var(--danger)',
+                                                        }}
+                                                    >
+                                                        <Icons.Close className="w-4 h-4" />
+                                                    </button>
+                                                </div>
                                             </div>
+                                            {(() => {
+                                                const meta = mergeMeta[getFileKey(file)];
+                                                if (!meta) return null;
+                                                return (
+                                                    <div
+                                                        className="border-t pt-2.5 flex flex-col gap-2.5"
+                                                        style={{ borderColor: 'var(--border)' }}
+                                                    >
+                                                        <div className="flex items-center justify-between gap-2">
+                                                            <span
+                                                                className="text-xs font-semibold"
+                                                                style={{ color: 'var(--text-secondary)' }}
+                                                            >
+                                                                {meta.loading
+                                                                    ? t.loadingPages
+                                                                    : `${meta.selectedPages.size} / ${meta.totalPages} ${t.pageSummary}`}
+                                                            </span>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => toggleMergeExpand(file)}
+                                                                className="px-2.5 py-1 rounded-lg border text-[11px] font-bold"
+                                                                style={{
+                                                                    backgroundColor: 'var(--surface-elevated)',
+                                                                    borderColor: 'var(--border)',
+                                                                    color: 'var(--accent)',
+                                                                }}
+                                                            >
+                                                                {meta.expanded ? t.close : t.tagPreview}
+                                                            </button>
+                                                        </div>
+                                                        {meta.expanded && !meta.loading && meta.totalPages > 0 && (
+                                                            <>
+                                                                <div className="grid grid-cols-2 gap-2">
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => setAllMergePages(file, true)}
+                                                                        className="h-8 rounded-lg border text-[11px] font-semibold"
+                                                                        style={{
+                                                                            backgroundColor: 'var(--surface-elevated)',
+                                                                            borderColor: 'var(--border)',
+                                                                            color: 'var(--text)',
+                                                                        }}
+                                                                    >
+                                                                        {t.selectAll}
+                                                                    </button>
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => setAllMergePages(file, false)}
+                                                                        className="h-8 rounded-lg border text-[11px] font-semibold"
+                                                                        style={{
+                                                                            backgroundColor: 'var(--surface-elevated)',
+                                                                            borderColor: 'var(--border)',
+                                                                            color: 'var(--text)',
+                                                                        }}
+                                                                    >
+                                                                        {t.deselectAll}
+                                                                    </button>
+                                                                </div>
+                                                                <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
+                                                                    {Array.from({ length: meta.totalPages }, (_, pIdx) => {
+                                                                        const pageNum = pIdx + 1;
+                                                                        const sel = meta.selectedPages.has(pageNum);
+                                                                        const thumb = meta.thumbnails[pIdx];
+                                                                        return (
+                                                                            <div
+                                                                                key={`${file.name}_p_${pageNum}`}
+                                                                                onClick={() =>
+                                                                                    toggleMergePageSelection(file, pageNum)
+                                                                                }
+                                                                                className="relative aspect-[3/4] rounded-lg border-2 overflow-hidden cursor-pointer"
+                                                                                style={{
+                                                                                    backgroundColor: 'var(--surface-elevated)',
+                                                                                    borderColor: sel
+                                                                                        ? 'var(--accent)'
+                                                                                        : 'var(--border)',
+                                                                                }}
+                                                                            >
+                                                                                {thumb ? (
+                                                                                    <img
+                                                                                        src={thumb}
+                                                                                        alt={`P.${pageNum}`}
+                                                                                        className="w-full h-full object-cover"
+                                                                                    />
+                                                                                ) : (
+                                                                                    <div className="w-full h-full flex items-center justify-center" style={{ color: 'var(--text-muted)' }}>
+                                                                                        <Icons.DocumentText className="w-5 h-5" />
+                                                                                    </div>
+                                                                                )}
+                                                                                <button
+                                                                                    type="button"
+                                                                                    onClick={(e) => {
+                                                                                        e.stopPropagation();
+                                                                                        openPagePreview(pageNum, file);
+                                                                                    }}
+                                                                                    aria-label="Preview page"
+                                                                                    className="absolute top-1 left-1 w-5 h-5 rounded-full bg-black/70 text-white flex items-center justify-center"
+                                                                                >
+                                                                                    <Icons.Expand className="w-2.5 h-2.5" />
+                                                                                </button>
+                                                                                <span className="absolute bottom-1 left-1 bg-black/75 text-white text-[9px] font-bold px-1.5 py-0.5 rounded">
+                                                                                    {pageNum}
+                                                                                </span>
+                                                                                {sel && (
+                                                                                    <span
+                                                                                        className="absolute top-1 right-1 w-4 h-4 rounded-full flex items-center justify-center"
+                                                                                        style={{
+                                                                                            backgroundColor: 'var(--accent)',
+                                                                                            color: 'var(--accent-on)',
+                                                                                        }}
+                                                                                    >
+                                                                                        <Icons.Check className="w-2.5 h-2.5" />
+                                                                                    </span>
+                                                                                )}
+                                                                            </div>
+                                                                        );
+                                                                    })}
+                                                                </div>
+                                                            </>
+                                                        )}
+                                                    </div>
+                                                );
+                                            })()}
                                         </div>
                                     ))}
                                 </div>
@@ -1694,24 +1964,103 @@ export default function App() {
                                         </button>
                                     </div>
 
-                                    {(activeTool === 'darkmode' || activeTool === 'rotate') &&
-                                        selectedFiles.length === 1 &&
-                                        selectedFileUrl && (
-                                            <div
-                                                className="rounded-2xl border p-3 flex justify-center overflow-hidden"
-                                                style={{
-                                                    backgroundColor: 'var(--surface)',
-                                                    borderColor: 'var(--border)',
-                                                }}
-                                            >
-                                                <PdfPreview
-                                                    url={selectedFileUrl}
-                                                    singlePage={true}
-                                                    loadingText={t.loadingPdf}
-                                                    errorText={t.failedLoadPdf}
-                                                />
+                                    {activeTool === 'darkmode' && selectedFiles.length > 1 ? (
+                                        <div className="flex flex-col gap-2.5">
+                                            <div className="flex items-center justify-between">
+                                                <span
+                                                    className="text-[11px] font-bold uppercase tracking-wider"
+                                                    style={{ color: 'var(--text-muted)' }}
+                                                >
+                                                    {selectedFiles.length} {t.filesSelected}
+                                                </span>
+                                                <button
+                                                    type="button"
+                                                    onClick={openFileDialog}
+                                                    className="inline-flex items-center gap-1 h-9 px-3 rounded-xl border text-xs font-bold"
+                                                    style={{
+                                                        backgroundColor: 'var(--accent-soft)',
+                                                        borderColor: 'var(--accent-border)',
+                                                        color: 'var(--accent)',
+                                                    }}
+                                                >
+                                                    <Icons.Plus className="w-4 h-4" />
+                                                    {t.addMore}
+                                                </button>
                                             </div>
-                                        )}
+                                            {selectedFiles.map((file, idx) => (
+                                                <div
+                                                    key={`${file.name}-${idx}`}
+                                                    className="rounded-2xl border p-3 flex items-center justify-between gap-3"
+                                                    style={{
+                                                        backgroundColor: 'var(--surface)',
+                                                        borderColor: 'var(--border)',
+                                                    }}
+                                                >
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => {
+                                                            pushModalState('batch');
+                                                            setBatchPreviewFile(file);
+                                                        }}
+                                                        className="flex-1 min-w-0 flex items-center gap-3 text-left"
+                                                    >
+                                                        <div
+                                                            className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0"
+                                                            style={{
+                                                                backgroundColor: 'var(--accent-soft)',
+                                                                color: 'var(--accent)',
+                                                            }}
+                                                        >
+                                                            <Icons.DocumentText className="w-4 h-4" />
+                                                        </div>
+                                                        <div className="min-w-0 flex-1">
+                                                            <p
+                                                                className="text-sm font-semibold truncate"
+                                                                style={{ color: 'var(--text)' }}
+                                                            >
+                                                                {file.name}
+                                                            </p>
+                                                            <p
+                                                                className="text-[11px]"
+                                                                style={{ color: 'var(--text-muted)' }}
+                                                            >
+                                                                {t.tapToPreview}
+                                                            </p>
+                                                        </div>
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => removeFile(idx)}
+                                                        className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
+                                                        style={{
+                                                            backgroundColor: 'var(--danger-soft)',
+                                                            color: 'var(--danger)',
+                                                        }}
+                                                    >
+                                                        <Icons.Close className="w-4 h-4" />
+                                                    </button>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    ) : selectedFileUrl ? (
+                                        <div
+                                            className="rounded-2xl border p-3 overflow-hidden"
+                                            style={{
+                                                backgroundColor: 'var(--surface)',
+                                                borderColor: 'var(--border)',
+                                            }}
+                                        >
+                                            <PdfPreview
+                                                url={selectedFileUrl}
+                                                horizontal={true}
+                                                rotation={activeTool === 'rotate' ? rotationAngle : 0}
+                                                password={activeTool === 'unlock' ? passwordInput : undefined}
+                                                loadingText={t.loadingPdf}
+                                                errorText={t.failedLoadPdf}
+                                                lockedText={t.passwordPlaceholder}
+                                            />
+                                        </div>
+                                    ) : null}
 
                                     {activeTool === 'darkmode' && (
                                         <div>
@@ -1928,7 +2277,11 @@ export default function App() {
                     >
                         <div className="flex items-center justify-between px-4 py-3 border-b border-white/10">
                             <span className="text-sm font-bold text-white">
-                                {t.pagePreviewTitle} ({previewModalPage} / {totalPages})
+                                {t.pagePreviewTitle} ({previewModalPage} /{' '}
+                                {activeTool === 'merge' && previewModalFile
+                                    ? mergeMeta[getFileKey(previewModalFile)]?.totalPages || 0
+                                    : totalPages}
+                                )
                             </span>
                             <button
                                 type="button"
@@ -1955,34 +2308,47 @@ export default function App() {
                             <button
                                 type="button"
                                 disabled={previewModalPage <= 1}
-                                onClick={() => openPagePreview(previewModalPage - 1)}
+                                onClick={() => openPagePreview(previewModalPage - 1, previewModalFile || undefined)}
                                 className="w-11 h-11 rounded-xl bg-white/10 text-white flex items-center justify-center disabled:opacity-30"
                             >
                                 <Icons.ChevronLeft className="w-5 h-5" />
                             </button>
 
-                            <button
-                                type="button"
-                                onClick={() => togglePageSelection(previewModalPage)}
-                                className="flex-1 max-w-xs h-11 rounded-xl font-bold text-xs text-white flex items-center justify-center gap-2 border"
-                                style={{
-                                    backgroundColor: selectedPages.has(previewModalPage)
-                                        ? '#1C1C21'
-                                        : 'var(--accent)',
-                                    borderColor: selectedPages.has(previewModalPage)
-                                        ? '#3A3A44'
-                                        : 'var(--accent)',
-                                }}
-                            >
-                                {selectedPages.has(previewModalPage)
-                                    ? t.deselectThisPage
-                                    : t.selectThisPage}
-                            </button>
+                            {(() => {
+                                const isSel =
+                                    activeTool === 'merge' && previewModalFile
+                                        ? !!mergeMeta[getFileKey(previewModalFile)]?.selectedPages.has(
+                                              previewModalPage
+                                          )
+                                        : selectedPages.has(previewModalPage);
+                                return (
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            if (activeTool === 'merge' && previewModalFile) {
+                                                toggleMergePageSelection(
+                                                    previewModalFile,
+                                                    previewModalPage
+                                                );
+                                            } else {
+                                                togglePageSelection(previewModalPage);
+                                            }
+                                        }}
+                                        className="flex-1 max-w-xs h-11 rounded-xl font-bold text-xs text-white flex items-center justify-center gap-2 border"
+                                        style={{
+                                            backgroundColor: isSel ? '#1C1C21' : 'var(--accent)',
+                                            borderColor: isSel ? '#3A3A44' : 'var(--accent)',
+                                        }}
+                                    >
+                                        {isSel ? t.deselectThisPage : t.selectThisPage}
+                                    </button>
+                                );
+                            })()}
 
                             <button
                                 type="button"
-                                disabled={previewModalPage >= totalPages}
-                                onClick={() => openPagePreview(previewModalPage + 1)}
+                                disabled={previewModalPage >= (activeTool === 'merge' && previewModalFile ? mergeMeta[getFileKey(previewModalFile)]?.totalPages || 0 : totalPages)}
+                                onClick={() => openPagePreview(previewModalPage + 1, previewModalFile || undefined)}
                                 className="w-11 h-11 rounded-xl bg-white/10 text-white flex items-center justify-center disabled:opacity-30"
                             >
                                 <Icons.ChevronRight className="w-5 h-5" />
@@ -1991,6 +2357,34 @@ export default function App() {
                     </div>
                 )}
 
+                {/* Batch Dark Mode Full-Screen Horizontal Preview Modal */}
+                {batchPreviewFile && batchPreviewUrl && (
+                    <div
+                        className="fixed inset-0 z-50 flex flex-col"
+                        style={{ backgroundColor: 'var(--viewer-bg)' }}
+                    >
+                        <div className="flex items-center justify-between px-4 py-3 border-b border-white/10">
+                            <span className="text-sm font-bold text-white truncate pr-3">
+                                {batchPreviewFile.name}
+                            </span>
+                            <button
+                                type="button"
+                                onClick={goBackInApp}
+                                className="w-10 h-10 rounded-xl bg-white/10 text-white flex items-center justify-center shrink-0"
+                            >
+                                <Icons.Close className="w-5 h-5" />
+                            </button>
+                        </div>
+                        <div className="flex-1 flex items-center justify-center p-4 overflow-hidden">
+                            <PdfPreview
+                                url={batchPreviewUrl}
+                                horizontal={true}
+                                loadingText={t.loadingPdf}
+                                errorText={t.failedLoadPdf}
+                            />
+                        </div>
+                    </div>
+                )}
             </div>
         );
     }

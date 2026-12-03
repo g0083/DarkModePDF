@@ -1,4 +1,4 @@
-const CACHE_NAME = 'pdf-dark-mode-v23-back-nav';
+const CACHE_NAME = 'pdf-dark-mode-v24-enhanced-previews';
 
 self.addEventListener('install', (event) => {
     self.skipWaiting();
