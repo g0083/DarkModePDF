@@ -20,7 +20,7 @@ import {
     TextInput,
     View,
 } from 'react-native';
-import Pdf from 'react-native-pdf';
+import { HorizontalPdfPreview } from '../components/HorizontalPdfPreview';
 import PdfThumbnail from 'react-native-pdf-thumbnail';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -87,10 +87,24 @@ export default function ToolScreen() {
     const [thumbnails, setThumbnails] = useState<string[]>([]);
     const [isLoadingPages, setIsLoadingPages] = useState<boolean>(false);
 
-    // Page preview modal state
+    // Page preview modal state (used by split, pdf2image, and merge)
     const [previewModalPage, setPreviewModalPage] = useState<number | null>(null);
+    const [previewModalFileUri, setPreviewModalFileUri] = useState<string | null>(null);
     const [highResPreviewUri, setHighResPreviewUri] = useState<string | null>(null);
     const [isLoadingHighRes, setIsLoadingHighRes] = useState<boolean>(false);
+
+    // Batch Dark Mode full-screen horizontal preview modal
+    const [batchPreviewFile, setBatchPreviewFile] = useState<DocumentPicker.DocumentPickerAsset | null>(null);
+
+    // Per-file page selection metadata for Merge
+    interface MergeFileMeta {
+        totalPages: number;
+        thumbnails: string[];
+        selectedPages: Set<number>;
+        expanded: boolean;
+        loading: boolean;
+    }
+    const [mergeMeta, setMergeMeta] = useState<Record<string, MergeFileMeta>>({});
 
     useEffect(() => {
         SettingsStorage.getDefaultMode().then(setConversionMode);
@@ -145,6 +159,11 @@ export default function ToolScreen() {
             const combined = [...selectedFiles, ...files];
             setSelectedFiles(combined);
             updateOutputFilename('merged.pdf');
+            files.forEach((f) => loadMergeFileInfo(f.uri));
+        } else if (toolId === 'darkmode' && selectedFiles.length > 0 && files.length > 0) {
+            const combined = [...selectedFiles, ...files];
+            setSelectedFiles(combined);
+            updateOutputFilename(combined[0].name);
         } else {
             setSelectedFiles(files);
             updateOutputFilename(files[0].name);
@@ -195,13 +214,99 @@ export default function ToolScreen() {
         }
     };
 
-    const openPagePreview = async (pageNum: number) => {
-        if (!selectedFiles[0]) return;
+    const loadMergeFileInfo = async (uri: string) => {
+        setMergeMeta((prev) => ({
+            ...prev,
+            [uri]: {
+                totalPages: 0,
+                thumbnails: [],
+                selectedPages: new Set(),
+                expanded: true,
+                loading: true,
+            },
+        }));
+        try {
+            const base64 = await FileSystem.readAsStringAsync(uri, { encoding: 'base64' });
+            const doc = await PDFDocument.load(base64, { ignoreEncryption: true });
+            const count = doc.getPageCount();
+            const allPages = new Set<number>();
+            for (let i = 1; i <= count; i++) allPages.add(i);
+
+            setMergeMeta((prev) => ({
+                ...prev,
+                [uri]: {
+                    ...(prev[uri] || { thumbnails: [], expanded: true }),
+                    totalPages: count,
+                    selectedPages: allPages,
+                    loading: false,
+                },
+            }));
+
+            const thumbs: string[] = [];
+            const limit = Math.min(count, 40);
+            for (let i = 0; i < limit; i++) {
+                try {
+                    const thumb = await PdfThumbnail.generate(uri, i, 55);
+                    thumbs.push(thumb.uri);
+                    if (i === 0 || (i + 1) % 3 === 0 || i === limit - 1) {
+                        const snapshot = [...thumbs];
+                        setMergeMeta((prev) =>
+                            prev[uri] ? { ...prev, [uri]: { ...prev[uri], thumbnails: snapshot } } : prev
+                        );
+                    }
+                } catch {
+                    thumbs.push('');
+                }
+            }
+        } catch (e) {
+            console.warn('Could not parse merge PDF pages:', e);
+            setMergeMeta((prev) =>
+                prev[uri] ? { ...prev, [uri]: { ...prev[uri], loading: false } } : prev
+            );
+        }
+    };
+
+    const toggleMergeExpand = (uri: string) => {
+        setMergeMeta((prev) =>
+            prev[uri] ? { ...prev, [uri]: { ...prev[uri], expanded: !prev[uri].expanded } } : prev
+        );
+    };
+
+    const toggleMergePageSelection = (uri: string, pageNum: number) => {
+        setMergeMeta((prev) => {
+            const cur = prev[uri];
+            if (!cur) return prev;
+            const next = new Set(cur.selectedPages);
+            if (next.has(pageNum)) next.delete(pageNum);
+            else next.add(pageNum);
+            return { ...prev, [uri]: { ...cur, selectedPages: next } };
+        });
+    };
+
+    const setAllMergePages = (uri: string, selectAll: boolean) => {
+        setMergeMeta((prev) => {
+            const cur = prev[uri];
+            if (!cur) return prev;
+            const next = new Set<number>();
+            if (selectAll) {
+                for (let i = 1; i <= cur.totalPages; i++) next.add(i);
+            }
+            return { ...prev, [uri]: { ...cur, selectedPages: next } };
+        });
+    };
+
+    const openPagePreview = async (pageNum: number, fileUriOverride?: string) => {
+        const targetUri = fileUriOverride || selectedFiles[0]?.uri;
+        if (!targetUri) return;
+        setPreviewModalFileUri(targetUri);
         setPreviewModalPage(pageNum);
-        setHighResPreviewUri(thumbnails[pageNum - 1] || null);
+        const initialThumb = fileUriOverride
+            ? mergeMeta[targetUri]?.thumbnails[pageNum - 1] || null
+            : thumbnails[pageNum - 1] || null;
+        setHighResPreviewUri(initialThumb);
         setIsLoadingHighRes(true);
         try {
-            const highRes = await PdfThumbnail.generate(selectedFiles[0].uri, pageNum - 1, 85);
+            const highRes = await PdfThumbnail.generate(targetUri, pageNum - 1, 85);
             setHighResPreviewUri(highRes.uri);
         } catch (err) {
             console.log('High-res preview generation error:', err);
@@ -389,9 +494,16 @@ export default function ToolScreen() {
                         setIsProcessing(false);
                         return;
                     }
+                    const perFilePages = selectedFiles.map((f) => {
+                        const meta = mergeMeta[f.uri];
+                        if (!meta || meta.totalPages === 0) return undefined;
+                        return Array.from(meta.selectedPages).sort((a, b) => a - b);
+                    });
                     result = await mergePdfs(
                         selectedFiles.map((f) => f.uri),
-                        targetOutputName
+                        targetOutputName,
+                        progressCb,
+                        perFilePages
                     );
                     break;
 
@@ -501,8 +613,13 @@ export default function ToolScreen() {
     };
 
     const handleBack = useCallback(() => {
+        if (batchPreviewFile !== null) {
+            setBatchPreviewFile(null);
+            return;
+        }
         if (previewModalPage !== null) {
             setPreviewModalPage(null);
+            setPreviewModalFileUri(null);
             return;
         }
         if (isProcessing) {
@@ -513,7 +630,7 @@ export default function ToolScreen() {
         } else {
             router.replace('/');
         }
-    }, [previewModalPage, isProcessing, router]);
+    }, [batchPreviewFile, previewModalPage, isProcessing, router]);
 
     useAndroidBackHandler(
         useCallback(() => {
@@ -648,6 +765,7 @@ export default function ToolScreen() {
                                                 },
                                             ]}
                                         >
+                                            <View style={styles.mergeItemTopRow}>
                                             <View
                                                 style={[
                                                     styles.orderBadge,
@@ -734,6 +852,162 @@ export default function ToolScreen() {
                                                     />
                                                 </Pressable>
                                             </View>
+                                            </View>
+                                            {(() => {
+                                                const meta = mergeMeta[file.uri];
+                                                if (!meta) return null;
+                                                return (
+                                                    <View
+                                                        style={[
+                                                            styles.mergePagesSection,
+                                                            { borderTopColor: theme.border },
+                                                        ]}
+                                                    >
+                                                        <View style={styles.mergePagesHeader}>
+                                                            <Text
+                                                                style={[
+                                                                    styles.mergePagesCount,
+                                                                    { color: theme.textSecondary },
+                                                                ]}
+                                                            >
+                                                                {meta.loading
+                                                                    ? 'ページを読み込み中...'
+                                                                    : `全 ${meta.totalPages} ページ中 ${meta.selectedPages.size} ページ選択中`}
+                                                            </Text>
+                                                            <Pressable
+                                                                onPress={() => toggleMergeExpand(file.uri)}
+                                                                style={[
+                                                                    styles.mergeToggleBtn,
+                                                                    {
+                                                                        backgroundColor: theme.surfaceElevated,
+                                                                        borderColor: theme.border,
+                                                                    },
+                                                                ]}
+                                                                accessibilityRole="button"
+                                                            >
+                                                                <Text
+                                                                    style={[
+                                                                        styles.mergeToggleText,
+                                                                        { color: theme.accent },
+                                                                    ]}
+                                                                >
+                                                                    {meta.expanded ? '閉じる' : 'ページ選択'}
+                                                                </Text>
+                                                            </Pressable>
+                                                        </View>
+                                                        {meta.expanded && !meta.loading && meta.totalPages > 0 && (
+                                                            <>
+                                                                <View style={styles.splitControlsRow}>
+                                                                    <Pressable
+                                                                        style={[
+                                                                            styles.quickSelectBtn,
+                                                                            {
+                                                                                backgroundColor: theme.surfaceElevated,
+                                                                                borderColor: theme.border,
+                                                                            },
+                                                                        ]}
+                                                                        onPress={() => setAllMergePages(file.uri, true)}
+                                                                        accessibilityRole="button"
+                                                                    >
+                                                                        <Text style={[styles.quickSelectText, { color: theme.text }]}>
+                                                                            すべて選択
+                                                                        </Text>
+                                                                    </Pressable>
+                                                                    <Pressable
+                                                                        style={[
+                                                                            styles.quickSelectBtn,
+                                                                            {
+                                                                                backgroundColor: theme.surfaceElevated,
+                                                                                borderColor: theme.border,
+                                                                            },
+                                                                        ]}
+                                                                        onPress={() => setAllMergePages(file.uri, false)}
+                                                                        accessibilityRole="button"
+                                                                    >
+                                                                        <Text style={[styles.quickSelectText, { color: theme.text }]}>
+                                                                            選択解除
+                                                                        </Text>
+                                                                    </Pressable>
+                                                                </View>
+                                                                <View style={styles.mergePageGrid}>
+                                                                    {Array.from({ length: meta.totalPages }).map((_, pIdx) => {
+                                                                        const pageNum = pIdx + 1;
+                                                                        const isSel = meta.selectedPages.has(pageNum);
+                                                                        const tUri = meta.thumbnails[pIdx];
+                                                                        return (
+                                                                            <Pressable
+                                                                                key={`${file.uri}_p_${pageNum}`}
+                                                                                style={[
+                                                                                    styles.mergePageTile,
+                                                                                    {
+                                                                                        backgroundColor: theme.surfaceElevated,
+                                                                                        borderColor: isSel
+                                                                                            ? theme.accent
+                                                                                            : theme.border,
+                                                                                    },
+                                                                                ]}
+                                                                                onPress={() =>
+                                                                                    toggleMergePageSelection(file.uri, pageNum)
+                                                                                }
+                                                                                accessibilityRole="button"
+                                                                            >
+                                                                                {tUri ? (
+                                                                                    <Image
+                                                                                        source={{ uri: tUri }}
+                                                                                        style={styles.pageThumbnail}
+                                                                                        resizeMode="cover"
+                                                                                    />
+                                                                                ) : (
+                                                                                    <View style={styles.pagePlaceholder}>
+                                                                                        <Ionicons
+                                                                                            name="document-outline"
+                                                                                            size={22}
+                                                                                            color={theme.textMuted}
+                                                                                        />
+                                                                                    </View>
+                                                                                )}
+                                                                                <Pressable
+                                                                                    style={styles.previewExpandBadge}
+                                                                                    onPress={() =>
+                                                                                        openPagePreview(pageNum, file.uri)
+                                                                                    }
+                                                                                    hitSlop={6}
+                                                                                    accessibilityRole="button"
+                                                                                >
+                                                                                    <Ionicons
+                                                                                        name="expand-outline"
+                                                                                        size={11}
+                                                                                        color="#FFFFFF"
+                                                                                    />
+                                                                                </Pressable>
+                                                                                <View style={styles.pageNumberBadge}>
+                                                                                    <Text style={styles.pageNumberText}>
+                                                                                        {pageNum}
+                                                                                    </Text>
+                                                                                </View>
+                                                                                {isSel && (
+                                                                                    <View
+                                                                                        style={[
+                                                                                            styles.checkedBadge,
+                                                                                            { backgroundColor: theme.accent },
+                                                                                        ]}
+                                                                                    >
+                                                                                        <Ionicons
+                                                                                            name="checkmark"
+                                                                                            size={12}
+                                                                                            color={theme.accentOnColor}
+                                                                                        />
+                                                                                    </View>
+                                                                                )}
+                                                                            </Pressable>
+                                                                        );
+                                                                    })}
+                                                                </View>
+                                                            </>
+                                                        )}
+                                                    </View>
+                                                );
+                                            })()}
                                         </View>
                                     ))}
                                 </View>
@@ -1397,29 +1671,101 @@ export default function ToolScreen() {
                                         </Pressable>
                                     </View>
 
-                                    {(toolId === 'darkmode' || toolId === 'rotate') && (
-                                        <View
-                                            style={[
-                                                styles.pdfPreviewFrame,
-                                                {
-                                                    backgroundColor: theme.surface,
-                                                    borderColor: theme.border,
-                                                },
-                                            ]}
-                                        >
-                                            <Pdf
-                                                source={{ uri: firstFile.uri, cache: true }}
-                                                style={[
-                                                    styles.pdfPreview,
-                                                    { backgroundColor: theme.surfaceElevated },
-                                                ]}
-                                                onError={(err) =>
-                                                    console.log('Preview error:', err)
-                                                }
-                                                fitPolicy={0}
-                                                singlePage={true}
-                                            />
+                                    {toolId === 'darkmode' && selectedFiles.length > 1 ? (
+                                        <View style={styles.batchListSection}>
+                                            <View style={styles.sectionHeaderRow}>
+                                                <Text style={[styles.sectionKicker, { color: theme.textMuted }]}>
+                                                    {t('filesSelected', { count: selectedFiles.length })}
+                                                </Text>
+                                                <Pressable
+                                                    style={({ pressed }) => [
+                                                        styles.addMoreButton,
+                                                        {
+                                                            backgroundColor: pressed
+                                                                ? theme.surfacePressed
+                                                                : theme.accentSoft,
+                                                            borderColor: theme.accentBorder,
+                                                        },
+                                                    ]}
+                                                    onPress={pickDocument}
+                                                    accessibilityRole="button"
+                                                >
+                                                    <Ionicons name="add" size={16} color={theme.accent} />
+                                                    <Text style={[styles.addMoreText, { color: theme.accent }]}>
+                                                        追加
+                                                    </Text>
+                                                </Pressable>
+                                            </View>
+                                            {selectedFiles.map((file, idx) => (
+                                                <View
+                                                    key={`${file.uri}-${idx}`}
+                                                    style={[
+                                                        styles.batchFileCard,
+                                                        {
+                                                            backgroundColor: theme.surface,
+                                                            borderColor: theme.border,
+                                                        },
+                                                    ]}
+                                                >
+                                                    <Pressable
+                                                        style={styles.batchFileMain}
+                                                        onPress={() => setBatchPreviewFile(file)}
+                                                        accessibilityRole="button"
+                                                    >
+                                                        <View
+                                                            style={[
+                                                                styles.batchFileIcon,
+                                                                { backgroundColor: theme.accentSoft },
+                                                            ]}
+                                                        >
+                                                            <Ionicons
+                                                                name="document-text-outline"
+                                                                size={18}
+                                                                color={theme.accent}
+                                                            />
+                                                        </View>
+                                                        <View style={styles.flex}>
+                                                            <Text
+                                                                style={[styles.mergeItemName, { color: theme.text }]}
+                                                                numberOfLines={1}
+                                                            >
+                                                                {file.name}
+                                                            </Text>
+                                                            <Text
+                                                                style={[styles.mergeItemSize, { color: theme.textMuted }]}
+                                                            >
+                                                                {t('tapToPreview')}
+                                                            </Text>
+                                                        </View>
+                                                    </Pressable>
+                                                    <Pressable
+                                                        onPress={() => removeFile(idx)}
+                                                        style={[
+                                                            styles.smallIconBtn,
+                                                            { backgroundColor: theme.dangerSoft },
+                                                        ]}
+                                                        accessibilityRole="button"
+                                                    >
+                                                        <Ionicons name="close" size={16} color={theme.danger} />
+                                                    </Pressable>
+                                                </View>
+                                            ))}
                                         </View>
+                                    ) : toolId === 'rotate' ? (
+                                        <HorizontalPdfPreview
+                                            uri={firstFile.uri}
+                                            height={300}
+                                            rotationDeg={rotationAngle}
+                                            thumbnails={thumbnails}
+                                            totalPages={totalPages}
+                                            isLoadingPages={isLoadingPages}
+                                        />
+                                    ) : (
+                                        <HorizontalPdfPreview
+                                            uri={firstFile.uri}
+                                            height={300}
+                                            password={toolId === 'unlock' ? passwordInput : undefined}
+                                        />
                                     )}
 
                                     {toolId === 'darkmode' && (
@@ -1781,7 +2127,7 @@ export default function ToolScreen() {
                                     previewModalPage <= 1 && { opacity: 0.3 },
                                 ]}
                                 disabled={previewModalPage <= 1}
-                                onPress={() => openPagePreview(previewModalPage - 1)}
+                                onPress={() => openPagePreview(previewModalPage - 1, previewModalFileUri || undefined)}
                                 accessibilityRole="button"
                             >
                                 <Ionicons name="chevron-back" size={22} color="#FFFFFF" />
@@ -1797,12 +2143,20 @@ export default function ToolScreen() {
                                               borderColor: theme.accent,
                                           },
                                 ]}
-                                onPress={() => togglePageSelection(previewModalPage)}
+                                onPress={() => {
+                                    if (toolId === 'merge' && previewModalFileUri) {
+                                        toggleMergePageSelection(previewModalFileUri, previewModalPage);
+                                    } else {
+                                        togglePageSelection(previewModalPage);
+                                    }
+                                }}
                                 accessibilityRole="button"
                             >
                                 <Ionicons
                                     name={
-                                        selectedPages.has(previewModalPage)
+                                        (toolId === 'merge' && previewModalFileUri
+                                            ? mergeMeta[previewModalFileUri]?.selectedPages.has(previewModalPage)
+                                            : selectedPages.has(previewModalPage))
                                             ? 'close-circle-outline'
                                             : 'checkmark-circle-outline'
                                     }
@@ -1810,7 +2164,9 @@ export default function ToolScreen() {
                                     color="#FFFFFF"
                                 />
                                 <Text style={styles.previewToggleSelectText}>
-                                    {selectedPages.has(previewModalPage)
+                                    {(toolId === 'merge' && previewModalFileUri
+                                        ? mergeMeta[previewModalFileUri]?.selectedPages.has(previewModalPage)
+                                        : selectedPages.has(previewModalPage))
                                         ? t('deselectThisPage')
                                         : t('selectThisPage')}
                                 </Text>
@@ -1819,16 +2175,53 @@ export default function ToolScreen() {
                             <Pressable
                                 style={[
                                     styles.previewNavBtn,
-                                    previewModalPage >= totalPages && { opacity: 0.3 },
+                                    previewModalPage >= (toolId === 'merge' && previewModalFileUri ? (mergeMeta[previewModalFileUri]?.totalPages || 0) : totalPages) && { opacity: 0.3 },
                                 ]}
-                                disabled={previewModalPage >= totalPages}
-                                onPress={() => openPagePreview(previewModalPage + 1)}
+                                disabled={previewModalPage >= (toolId === 'merge' && previewModalFileUri ? (mergeMeta[previewModalFileUri]?.totalPages || 0) : totalPages)}
+                                onPress={() => openPagePreview(previewModalPage + 1, previewModalFileUri || undefined)}
                                 accessibilityRole="button"
                             >
                                 <Ionicons name="chevron-forward" size={22} color="#FFFFFF" />
                             </Pressable>
                         </View>
                     )}
+                </View>
+            </Modal>
+            {/* Batch Dark Mode Full-Screen Horizontal Preview Modal */}
+            <Modal
+                visible={batchPreviewFile !== null}
+                transparent={true}
+                animationType="fade"
+                onRequestClose={() => setBatchPreviewFile(null)}
+            >
+                <View
+                    style={[
+                        styles.previewModalBackdrop,
+                        { backgroundColor: theme.viewerBackground },
+                    ]}
+                >
+                    <View
+                        style={[styles.previewModalHeader, { paddingTop: Math.max(insets.top, 16) }]}
+                    >
+                        <Text style={[styles.previewModalTitle, { flex: 1 }]} numberOfLines={1}>
+                            {batchPreviewFile?.name || ''}
+                        </Text>
+                        <Pressable
+                            style={styles.previewModalCloseBtn}
+                            onPress={() => setBatchPreviewFile(null)}
+                            accessibilityRole="button"
+                        >
+                            <Ionicons name="close" size={22} color="#FFFFFF" />
+                        </Pressable>
+                    </View>
+                    <View style={styles.batchModalBody}>
+                        {batchPreviewFile && (
+                            <HorizontalPdfPreview
+                                uri={batchPreviewFile.uri}
+                                height={Dimensions.get('window').height - 140}
+                            />
+                        )}
+                    </View>
                 </View>
             </Modal>
         </View>
@@ -1916,12 +2309,83 @@ const styles = StyleSheet.create({
         fontWeight: '700',
     },
     mergeItemCard: {
+        flexDirection: 'column',
+        padding: spacing.md,
+        borderRadius: radius.lg,
+        borderWidth: 1,
+        gap: spacing.md,
+    },
+    mergeItemTopRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: spacing.md,
+    },
+    mergePagesSection: {
+        borderTopWidth: 1,
+        paddingTop: spacing.sm,
+        gap: spacing.sm,
+    },
+    mergePagesHeader: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: spacing.sm,
+    },
+    mergePagesCount: {
+        fontSize: 12,
+        fontWeight: '600',
+    },
+    mergeToggleBtn: {
+        paddingHorizontal: 10,
+        paddingVertical: 5,
+        borderRadius: radius.sm,
+        borderWidth: 1,
+    },
+    mergeToggleText: {
+        fontSize: 11,
+        fontWeight: '700',
+    },
+    mergePageGrid: {
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        gap: 8,
+    },
+    mergePageTile: {
+        width: (SCREEN_WIDTH - 32 - 24 - 16) / 3,
+        height: ((SCREEN_WIDTH - 32 - 24 - 16) / 3) * 1.28,
+        borderRadius: radius.sm,
+        borderWidth: 2,
+        overflow: 'hidden',
+        position: 'relative',
+    },
+    batchListSection: {
+        gap: spacing.sm,
+    },
+    batchFileCard: {
         flexDirection: 'row',
         alignItems: 'center',
         padding: spacing.md,
         borderRadius: radius.lg,
         borderWidth: 1,
+        gap: spacing.sm,
+    },
+    batchFileMain: {
+        flex: 1,
+        flexDirection: 'row',
+        alignItems: 'center',
         gap: spacing.md,
+    },
+    batchFileIcon: {
+        width: 38,
+        height: 38,
+        borderRadius: radius.sm,
+        justifyContent: 'center',
+        alignItems: 'center',
+    },
+    batchModalBody: {
+        flex: 1,
+        paddingHorizontal: spacing.md,
+        paddingBottom: spacing.lg,
     },
     orderBadge: {
         width: 28,

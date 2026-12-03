@@ -277,11 +277,12 @@ export async function convertPdfToImagesWeb(
 export async function mergePdfsWeb(
     files: File[],
     outputFilename: string,
-    onProgress?: ProgressCallback
+    onProgress?: ProgressCallback,
+    perFilePages?: (number[] | undefined)[]
 ): Promise<PdfOperationResult> {
     try {
         const buffers = await Promise.all(files.map((f) => f.arrayBuffer()));
-        const saved = await mergePdfBytes(buffers, onProgress);
+        const saved = await mergePdfBytes(buffers, onProgress, perFilePages);
         return toPdfResult(saved, outputFilename);
     } catch (error) {
         return { success: false, error: (error as Error).message || 'Merge failed.' };

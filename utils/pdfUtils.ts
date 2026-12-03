@@ -1236,7 +1236,8 @@ export const protectPdf = async (
 export const mergePdfs = async (
     uris: string[],
     outputFilename: string,
-    onProgress?: ProgressCallback
+    onProgress?: ProgressCallback,
+    perFilePages?: (number[] | undefined)[]
 ): Promise<PDFConversionResult> => {
     try {
         if (!uris || uris.length < 2) {
@@ -1251,8 +1252,19 @@ export const mergePdfs = async (
 
             const fileContent = await FileSystem.readAsStringAsync(uris[i], { encoding: 'base64' });
             const doc = await PDFDocument.load(fileContent, { updateMetadata: false });
-            const copiedPages = await mergedDoc.copyPages(doc, doc.getPageIndices());
+            const total = doc.getPageCount();
+            const requested = perFilePages?.[i];
+            const indices =
+                requested && requested.length > 0
+                    ? requested.map(p => p - 1).filter(idx => idx >= 0 && idx < total)
+                    : doc.getPageIndices();
+            if (indices.length === 0) continue;
+            const copiedPages = await mergedDoc.copyPages(doc, indices);
             copiedPages.forEach(page => mergedDoc.addPage(page));
+        }
+
+        if (mergedDoc.getPageCount() === 0) {
+            return { success: false, error: 'Please select at least 1 page to merge.' };
         }
 
         const base64 = await mergedDoc.saveAsBase64({ useObjectStreams: false });
