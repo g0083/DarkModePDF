@@ -2,7 +2,7 @@
   "expo": {
     "name": "DarkModePDF - Convert & SAVE",
     "slug": "pdf-dark-mode",
-    "version": "1.0.2",
+    "version": "1.0.3",
     "orientation": "portrait",
     "icon": "./assets/images/new_app_icon.png",
     "scheme": "pdfdarkmode",
@@ -19,7 +19,7 @@
       "edgeToEdgeEnabled": true,
       "predictiveBackGestureEnabled": false,
       "package": "com.anonymous.pdfdarkmode",
-      "versionCode": 4
+      "versionCode": 5
     },
     "web": {
       "output": "static",
