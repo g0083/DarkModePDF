@@ -121,9 +121,10 @@ export default function ImageResultScreen() {
 
                 setIsSaving(true);
                 const base64 = await FileSystem.readAsStringAsync(item.uri, { encoding: 'base64' });
+                const displayName = item.filename.replace(/\.(jpe?g|png|webp)$/i, '');
                 const newUri = await StorageAccessFramework.createFileAsync(
                     permissions.directoryUri,
-                    item.filename,
+                    displayName,
                     item.mimeType
                 );
                 await FileSystem.writeAsStringAsync(newUri, base64, { encoding: 'base64' });
@@ -160,9 +161,10 @@ export default function ImageResultScreen() {
                         const base64 = await FileSystem.readAsStringAsync(item.uri, {
                             encoding: 'base64',
                         });
+                        const displayName = item.filename.replace(/\.(jpe?g|png|webp)$/i, '');
                         const newUri = await StorageAccessFramework.createFileAsync(
                             permissions.directoryUri,
-                            item.filename,
+                            displayName,
                             item.mimeType
                         );
                         await FileSystem.writeAsStringAsync(newUri, base64, {
@@ -174,7 +176,16 @@ export default function ImageResultScreen() {
                     }
                 }
                 setIsSaving(false);
-                Alert.alert(t('savedSuccess'), t('filesSavedCount', { count: savedCount }));
+                if (savedCount === 0) {
+                    Alert.alert(t('error'), t('failedToSave'));
+                } else if (savedCount < images.length) {
+                    Alert.alert(
+                        t('savedSuccess'),
+                        `${t('filesSavedCount', { count: savedCount })} (${savedCount}/${images.length})`
+                    );
+                } else {
+                    Alert.alert(t('savedSuccess'), t('filesSavedCount', { count: savedCount }));
+                }
             } else {
                 await handleShareAll();
             }

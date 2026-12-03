@@ -60,6 +60,21 @@ export const readImageManifest = async (manifestPath: string): Promise<Generated
     }
 };
 
+const cleanupHistoryFiles = (item: HistoryItem) => {
+    if (item.imagesManifestPath) {
+        FileSystem.deleteAsync(item.imagesManifestPath, { idempotent: true }).catch(() => {});
+    }
+    if (item.path && FileSystem.documentDirectory && item.path.startsWith(FileSystem.documentDirectory)) {
+        const rel = item.path.slice(FileSystem.documentDirectory.length);
+        const topDir = rel.split('/')[0];
+        if (topDir.startsWith('pdf_images_') || topDir.startsWith('out_')) {
+            FileSystem.deleteAsync(`${FileSystem.documentDirectory}${topDir}`, { idempotent: true }).catch(() => {});
+        } else {
+            FileSystem.deleteAsync(item.path, { idempotent: true }).catch(() => {});
+        }
+    }
+};
+
 // Serialize history mutations so concurrent batch addToHistory calls never overwrite each other
 let historyWriteQueue: Promise<void> = Promise.resolve();
 const enqueueHistoryWrite = (fn: () => Promise<void>): Promise<void> => {
@@ -132,10 +147,8 @@ export const SettingsStorage = {
         return enqueueHistoryWrite(async () => {
             const history = await SettingsStorage.getHistory();
             const removed = history.find((item) => item.id === id);
-            if (removed?.imagesManifestPath) {
-                FileSystem.deleteAsync(removed.imagesManifestPath, { idempotent: true }).catch(
-                    () => {}
-                );
+            if (removed) {
+                cleanupHistoryFiles(removed);
             }
             const updated = history.filter((item) => item.id !== id);
             await AsyncStorage.setItem(KEYS.HISTORY, JSON.stringify(updated));
@@ -145,11 +158,7 @@ export const SettingsStorage = {
         return enqueueHistoryWrite(async () => {
             const history = await SettingsStorage.getHistory();
             for (const item of history) {
-                if (item.imagesManifestPath) {
-                    FileSystem.deleteAsync(item.imagesManifestPath, { idempotent: true }).catch(
-                        () => {}
-                    );
-                }
+                cleanupHistoryFiles(item);
             }
             await AsyncStorage.removeItem(KEYS.HISTORY);
         });

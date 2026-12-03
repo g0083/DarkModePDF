@@ -41,6 +41,8 @@ export default function ZoomableImage({
     const translateY = useSharedValue(0);
 
     const isPinching = useSharedValue(false);
+    const panStartX = useSharedValue(0);
+    const panStartY = useSharedValue(0);
     const prevFocalX = useSharedValue(0);
     const prevFocalY = useSharedValue(0);
     const prevGestureScale = useSharedValue(1);
@@ -201,7 +203,23 @@ export default function ZoomableImage({
             }
         });
 
-    const composedGesture = Gesture.Simultaneous(pinchGesture, doubleTapGesture);
+    const panGesture = Gesture.Pan()
+        .minPointers(1)
+        .maxPointers(1)
+        .onStart(() => {
+            panStartX.value = translateX.value;
+            panStartY.value = translateY.value;
+        })
+        .onUpdate((e) => {
+            if (isPinching.value || scale.value <= 1.01) {
+                return;
+            }
+            const { maxX, maxY } = getMaxOffset(scale.value);
+            translateX.value = clampValue(panStartX.value + e.translationX, -maxX, maxX);
+            translateY.value = clampValue(panStartY.value + e.translationY, -maxY, maxY);
+        });
+
+    const composedGesture = Gesture.Simultaneous(pinchGesture, panGesture, doubleTapGesture);
 
     const animatedStyle = useAnimatedStyle(() => ({
         transform: [

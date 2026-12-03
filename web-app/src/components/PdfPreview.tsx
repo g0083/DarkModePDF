@@ -153,7 +153,13 @@ export const PdfPreview: React.FC<PdfPreviewProps> = memo(
         errorText,
         lockedText = 'Enter password to unlock preview',
     }) => {
-        const docKey = `${url}_${password || ''}`;
+        const [debouncedPassword, setDebouncedPassword] = useState(password || '');
+        useEffect(() => {
+            const timer = setTimeout(() => setDebouncedPassword(password || ''), 300);
+            return () => clearTimeout(timer);
+        }, [password]);
+
+        const docKey = `${url}_${debouncedPassword}`;
         const [trackedKey, setTrackedKey] = useState(docKey);
         const [numPages, setNumPages] = useState(0);
         const [isLocked, setIsLocked] = useState(false);
@@ -211,9 +217,9 @@ export const PdfPreview: React.FC<PdfPreviewProps> = memo(
                         setIsLocked(false);
                     }}
                     onPassword={(callback) => {
-                        if (password && !triedPasswordRef.current) {
+                        if (debouncedPassword && !triedPasswordRef.current) {
                             triedPasswordRef.current = true;
-                            callback(password);
+                            callback(debouncedPassword);
                         } else {
                             setIsLocked(true);
                         }

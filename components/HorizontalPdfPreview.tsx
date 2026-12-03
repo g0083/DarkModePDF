@@ -37,15 +37,21 @@ export const HorizontalPdfPreview: React.FC<HorizontalPdfPreviewProps> = ({
     lockedHint = 'パスワードを入力するとプレビューが表示されます',
 }) => {
     const { theme } = useAppTheme();
+    const [debouncedPassword, setDebouncedPassword] = useState(password || '');
     const [currentPage, setCurrentPage] = useState(1);
     const [pdfPages, setPdfPages] = useState(0);
     const [isLockedError, setIsLockedError] = useState(false);
 
     useEffect(() => {
+        const timer = setTimeout(() => setDebouncedPassword(password || ''), 300);
+        return () => clearTimeout(timer);
+    }, [password]);
+
+    useEffect(() => {
         setCurrentPage(1);
         setPdfPages(0);
         setIsLockedError(false);
-    }, [uri, password]);
+    }, [uri, debouncedPassword]);
 
     // Rotation mode: horizontal scrollable thumbnail carousel with instant CSS/transform rotation
     if (rotationDeg !== 0 || (thumbnails && totalPages > 0)) {
@@ -68,6 +74,13 @@ export const HorizontalPdfPreview: React.FC<HorizontalPdfPreviewProps> = ({
                 {isLoadingPages && pageCount === 0 ? (
                     <View style={styles.centerBox}>
                         <ActivityIndicator size="small" color={theme.accent} />
+                    </View>
+                ) : pageCount === 0 ? (
+                    <View style={styles.centerBox}>
+                        <Ionicons name="lock-closed-outline" size={30} color={theme.textMuted} />
+                        <Text style={[styles.lockedText, { color: theme.textSecondary }]}>
+                            {lockedHint}
+                        </Text>
                     </View>
                 ) : (
                     <ScrollView
@@ -110,8 +123,15 @@ export const HorizontalPdfPreview: React.FC<HorizontalPdfPreviewProps> = ({
                                                 }}
                                                 resizeMode="contain"
                                             />
-                                        ) : (
+                                        ) : isLoadingPages && idx < 50 ? (
                                             <ActivityIndicator size="small" color={theme.accent} />
+                                        ) : (
+                                            <View style={styles.centerBox}>
+                                                <Ionicons name="document-outline" size={28} color={theme.textMuted} />
+                                                <Text style={[styles.lockedText, { color: theme.textMuted }]}>
+                                                    P.{idx + 1}
+                                                </Text>
+                                            </View>
                                         )}
                                     </View>
                                     <View style={styles.pagePill}>
@@ -167,9 +187,9 @@ export const HorizontalPdfPreview: React.FC<HorizontalPdfPreviewProps> = ({
             ) : (
                 <>
                     <Pdf
-                        key={`${uri}_${password || ''}`}
+                        key={`${uri}_${debouncedPassword}`}
                         source={{ uri, cache: true }}
-                        password={password || undefined}
+                        password={debouncedPassword || undefined}
                         horizontal={true}
                         enablePaging={true}
                         spacing={10}
