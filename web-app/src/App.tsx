@@ -802,11 +802,6 @@ export default function App() {
             } else if (activeTool === 'rotate') {
                 res = await rotatePdfWeb(first, rotationAngle, targetName);
             } else if (activeTool === 'unlock') {
-                if (!passwordInput) {
-                    setErrorMsg(t.errorNeedPassword);
-                    setIsProcessing(false);
-                    return;
-                }
                 res = await unlockPdfWeb(first, passwordInput, targetName);
             } else {
                 if (!passwordInput) {

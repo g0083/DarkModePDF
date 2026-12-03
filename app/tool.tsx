@@ -471,11 +471,6 @@ export default function ToolScreen() {
                 }
 
                 case 'unlock':
-                    if (!passwordInput) {
-                        Alert.alert(t('error'), t('enterPassword'));
-                        setIsProcessing(false);
-                        return;
-                    }
                     result = await unlockPdf(firstFile.uri, passwordInput, targetOutputName);
                     break;
 
