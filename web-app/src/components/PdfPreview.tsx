@@ -129,7 +129,7 @@ export const PdfPreview: React.FC<PdfPreviewProps> = memo(
                                           ? Math.min(420, containerWidth)
                                           : containerWidth
                                 }
-                                rotate={rotation}
+                                rotate={rotation || undefined}
                                 renderTextLayer={false}
                                 renderAnnotationLayer={false}
                                 loading=""
