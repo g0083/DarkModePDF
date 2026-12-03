@@ -1,9 +1,10 @@
 import { useRouter } from 'expo-router';
-import React from 'react';
+import React, { useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AppHeader } from '../../components/ui/AppHeader';
+import { useAndroidBackHandler } from '../../hooks/useAndroidBackHandler';
 import { useAppTheme } from '../../theme/ThemeContext';
 import { radius, spacing } from '../../theme/tokens';
 import { licenses, mitLicenseText } from '../../utils/licenses';
@@ -14,11 +15,27 @@ export default function LicensesScreen() {
     const insets = useSafeAreaInsets();
     const { theme } = useAppTheme();
 
+    const handleBack = useCallback(() => {
+        if (router.canGoBack()) {
+            router.back();
+        } else {
+            router.replace('/');
+        }
+    }, [router]);
+
+    useAndroidBackHandler(
+        useCallback(() => {
+            handleBack();
+            return true;
+        }, [handleBack])
+    );
+
     return (
         <View style={[styles.container, { backgroundColor: theme.background }]}>
             <AppHeader
                 title={t('licenses')}
-                onBack={() => router.back()}
+                onBack={handleBack}
+                backLabel={t('back')}
                 backAccessibilityLabel={t('back')}
             />
 

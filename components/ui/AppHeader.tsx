@@ -10,6 +10,7 @@ interface AppHeaderProps {
     subtitle?: string;
     onBack?: () => void;
     backIcon?: keyof typeof Ionicons.glyphMap;
+    backLabel?: string;
     backAccessibilityLabel?: string;
     rightSlot?: React.ReactNode;
 }
@@ -19,6 +20,7 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
     subtitle,
     onBack,
     backIcon = 'arrow-back',
+    backLabel,
     backAccessibilityLabel = 'Back',
     rightSlot,
 }) => {
@@ -44,14 +46,22 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
                         accessibilityLabel={backAccessibilityLabel}
                         hitSlop={8}
                         style={({ pressed }) => [
-                            styles.iconButton,
+                            backLabel ? styles.backPillButton : styles.iconButton,
                             {
                                 backgroundColor: pressed ? theme.surfacePressed : theme.surface,
                                 borderColor: theme.border,
                             },
                         ]}
                     >
-                        <Ionicons name={backIcon} size={iconSize.md} color={theme.text} />
+                        <Ionicons name={backIcon} size={iconSize.sm + 2} color={theme.text} />
+                        {backLabel ? (
+                            <Text
+                                style={[styles.backLabel, { color: theme.text }]}
+                                numberOfLines={1}
+                            >
+                                {backLabel}
+                            </Text>
+                        ) : null}
                     </Pressable>
                 ) : (
                     <View style={styles.spacer} />
@@ -59,10 +69,7 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
             </View>
 
             <View style={styles.centerArea}>
-                <Text
-                    style={[styles.title, { color: theme.text }]}
-                    numberOfLines={1}
-                >
+                <Text style={[styles.title, { color: theme.text }]} numberOfLines={1}>
                     {title}
                 </Text>
                 {subtitle ? (
@@ -92,16 +99,16 @@ const styles = StyleSheet.create({
         borderBottomWidth: 1,
     },
     leftArea: {
-        minWidth: 44,
+        minWidth: 72,
         alignItems: 'flex-start',
     },
     centerArea: {
         flex: 1,
         alignItems: 'center',
-        paddingHorizontal: spacing.sm,
+        paddingHorizontal: spacing.xs,
     },
     rightArea: {
-        minWidth: 44,
+        minWidth: 72,
         alignItems: 'flex-end',
     },
     iconButton: {
@@ -112,9 +119,22 @@ const styles = StyleSheet.create({
         justifyContent: 'center',
         alignItems: 'center',
     },
+    backPillButton: {
+        minHeight: 40,
+        paddingHorizontal: 10,
+        borderRadius: radius.md,
+        borderWidth: 1,
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 4,
+    },
+    backLabel: {
+        fontSize: 13,
+        fontWeight: '600',
+    },
     spacer: {
         width: 44,
-        height: 44,
+        height: 40,
     },
     title: {
         fontSize: 16,

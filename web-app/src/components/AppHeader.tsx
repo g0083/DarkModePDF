@@ -5,7 +5,7 @@ interface AppHeaderProps {
     title: string;
     subtitle?: string;
     onBack?: () => void;
-    backIcon?: 'arrow' | 'home';
+    backLabel?: string;
     rightSlot?: React.ReactNode;
 }
 
@@ -13,7 +13,7 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
     title,
     subtitle,
     onBack,
-    backIcon = 'arrow',
+    backLabel,
     rightSlot,
 }) => {
     return (
@@ -24,25 +24,22 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
                 borderColor: 'var(--border)',
             }}
         >
-            <div className="max-w-3xl mx-auto px-4 py-3 flex items-center justify-between gap-3">
-                <div className="min-w-[44px] flex items-center justify-start">
+            <div className="max-w-3xl mx-auto px-4 py-3 flex items-center justify-between gap-2">
+                <div className="min-w-[76px] flex items-center justify-start">
                     {onBack ? (
                         <button
                             type="button"
                             onClick={onBack}
-                            aria-label="Back"
-                            className="w-11 h-11 rounded-xl border flex items-center justify-center transition-colors"
+                            aria-label={backLabel || 'Back'}
+                            className="h-10 px-3 rounded-xl border flex items-center justify-center gap-1.5 text-xs font-semibold transition-colors"
                             style={{
                                 backgroundColor: 'var(--surface)',
                                 borderColor: 'var(--border)',
                                 color: 'var(--text)',
                             }}
                         >
-                            {backIcon === 'home' ? (
-                                <Icons.Home className="w-5 h-5" />
-                            ) : (
-                                <Icons.ArrowBack className="w-5 h-5" />
-                            )}
+                            <Icons.ArrowBack className="w-4 h-4 shrink-0" />
+                            {backLabel ? <span>{backLabel}</span> : null}
                         </button>
                     ) : null}
                 </div>
@@ -64,7 +61,7 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
                     ) : null}
                 </div>
 
-                <div className="min-w-[44px] flex items-center justify-end">
+                <div className="min-w-[76px] flex items-center justify-end">
                     {rightSlot ? rightSlot : null}
                 </div>
             </div>

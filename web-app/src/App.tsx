@@ -1,5 +1,5 @@
 import download from 'downloadjs';
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useDropzone } from 'react-dropzone';
 import { pdfjs } from 'react-pdf';
 import { darkTheme, lightTheme } from '../../shared/tokens';
@@ -171,6 +171,69 @@ export default function App() {
 
     // Navigation & global state
     const [view, setView] = useState<AppView>('home');
+    const viewStackRef = useRef<AppView[]>(['home']);
+    const modalOpenRef = useRef<'page' | 'image' | null>(null);
+
+    useEffect(() => {
+        window.history.replaceState({ appView: 'home', depth: 0, modal: null }, '');
+    }, []);
+
+    const navigateTo = useCallback((nextView: AppView) => {
+        const stack = viewStackRef.current;
+        if (stack[stack.length - 1] === nextView) return;
+        stack.push(nextView);
+        window.history.pushState(
+            { appView: nextView, depth: stack.length - 1, modal: null },
+            ''
+        );
+        setView(nextView);
+        window.scrollTo({ top: 0 });
+    }, []);
+
+    const pushModalState = useCallback((kind: 'page' | 'image') => {
+        if (modalOpenRef.current === null) {
+            const stack = viewStackRef.current;
+            window.history.pushState(
+                { appView: stack[stack.length - 1], depth: stack.length - 1, modal: kind },
+                ''
+            );
+        }
+        modalOpenRef.current = kind;
+    }, []);
+
+    const goBackInApp = useCallback(() => {
+        if (modalOpenRef.current !== null || viewStackRef.current.length > 1) {
+            window.history.back();
+        } else {
+            viewStackRef.current = ['home'];
+            setView('home');
+        }
+    }, []);
+
+    useEffect(() => {
+        const onPopState = () => {
+            if (modalOpenRef.current === 'page') {
+                modalOpenRef.current = null;
+                setPreviewModalPage(null);
+                return;
+            }
+            if (modalOpenRef.current === 'image') {
+                modalOpenRef.current = null;
+                setImageModalIdx(null);
+                return;
+            }
+            const stack = viewStackRef.current;
+            if (stack.length > 1) {
+                stack.pop();
+                setView(stack[stack.length - 1]);
+                window.scrollTo({ top: 0 });
+            } else {
+                setView('home');
+            }
+        };
+        window.addEventListener('popstate', onPopState);
+        return () => window.removeEventListener('popstate', onPopState);
+    }, []);
     const [activeTool, setActiveTool] = useState<ToolType>('darkmode');
     const [history, setHistory] = useState<HistoryRecord[]>([]);
     const [storeLink, setStoreLink] = useState<string | null>(null);
@@ -355,7 +418,7 @@ export default function App() {
         resetToolWorkspace();
         setActiveTool(tool);
         setConversionMode(defaultMode);
-        setView('tool');
+        navigateTo('tool');
     };
 
     const loadPagesForFile = useCallback(async (file: File, tool: ToolType) => {
@@ -422,6 +485,7 @@ export default function App() {
 
     const openPagePreview = async (pageNum: number) => {
         if (!selectedFiles[0]) return;
+        pushModalState('page');
         setPreviewModalPage(pageNum);
         setHighResPreviewUrl(thumbnails[pageNum - 1] || null);
         try {
@@ -502,7 +566,7 @@ export default function App() {
                 }
                 await refreshHistory();
                 setBatchResults(results);
-                setView('batch-result');
+                navigateTo('batch-result');
                 setIsProcessing(false);
                 return;
             }
@@ -554,7 +618,7 @@ export default function App() {
                         quality: imageQuality,
                         fromHistory: false,
                     });
-                    setView('image-result');
+                    navigateTo('image-result');
                 } else {
                     setErrorMsg(imgRes.error || 'Image conversion failed');
                 }
@@ -624,7 +688,7 @@ export default function App() {
                     blob: res.blob,
                     fromHistory: false,
                 });
-                setView('result');
+                navigateTo('result');
             } else {
                 setErrorMsg(res.error || 'Operation failed');
             }
@@ -648,7 +712,7 @@ export default function App() {
                 quality: record.quality ?? 85,
                 fromHistory: true,
             });
-            setView('image-result');
+            navigateTo('image-result');
         } else if (record.blob) {
             const url = URL.createObjectURL(record.blob);
             setSingleResult({
@@ -657,7 +721,7 @@ export default function App() {
                 blob: record.blob,
                 fromHistory: true,
             });
-            setView('result');
+            navigateTo('result');
         }
     };
 
@@ -766,7 +830,7 @@ export default function App() {
                             )}
                             <button
                                 type="button"
-                                onClick={() => setView('history')}
+                                onClick={() => navigateTo('history')}
                                 aria-label={t.historyTitle}
                                 className="w-11 h-11 rounded-xl border flex items-center justify-center transition-colors"
                                 style={{
@@ -779,7 +843,7 @@ export default function App() {
                             </button>
                             <button
                                 type="button"
-                                onClick={() => setView('settings')}
+                                onClick={() => navigateTo('settings')}
                                 aria-label={t.settingsTitle}
                                 className="w-11 h-11 rounded-xl border flex items-center justify-center transition-colors"
                                 style={{
@@ -945,7 +1009,7 @@ export default function App() {
                                 </span>
                                 <button
                                     type="button"
-                                    onClick={() => setView('history')}
+                                    onClick={() => navigateTo('history')}
                                     className="inline-flex items-center gap-0.5 text-xs font-bold py-1 px-1"
                                     style={{ color: 'var(--accent)' }}
                                 >
@@ -1045,7 +1109,8 @@ export default function App() {
                 <input {...getInputProps()} />
                 <AppHeader
                     title={t[getToolTitleKey(activeTool)]}
-                    onBack={() => setView('home')}
+                    onBack={goBackInApp}
+                    backLabel={t.back}
                     rightSlot={
                         <div
                             className="w-10 h-10 rounded-xl border flex items-center justify-center"
@@ -1867,7 +1932,7 @@ export default function App() {
                             </span>
                             <button
                                 type="button"
-                                onClick={() => setPreviewModalPage(null)}
+                                onClick={goBackInApp}
                                 className="w-10 h-10 rounded-xl bg-white/10 text-white flex items-center justify-center"
                             >
                                 <Icons.Close className="w-5 h-5" />
@@ -1939,8 +2004,8 @@ export default function App() {
                 <AppHeader
                     title={t.resultTitle}
                     subtitle={singleResult.filename}
-                    backIcon={singleResult.fromHistory ? 'arrow' : 'home'}
-                    onBack={() => setView(singleResult.fromHistory ? 'history' : 'home')}
+                    onBack={goBackInApp}
+                    backLabel={t.back}
                 />
 
                 <main className="max-w-3xl w-full mx-auto px-4 pt-5 flex-1 flex flex-col gap-5">
@@ -2010,8 +2075,8 @@ export default function App() {
             <div className="min-h-screen flex flex-col pb-10" style={{ backgroundColor: 'var(--bg)' }}>
                 <AppHeader
                     title={t.batchComplete}
-                    backIcon="home"
-                    onBack={() => setView('home')}
+                    onBack={goBackInApp}
+                    backLabel={t.back}
                 />
 
                 <main className="max-w-3xl w-full mx-auto px-4 pt-5 flex-1 flex flex-col gap-4">
@@ -2084,7 +2149,7 @@ export default function App() {
                                                 url: item.url,
                                                 fromHistory: false,
                                             });
-                                            setView('result');
+                                            navigateTo('result');
                                         }
                                     }}
                                     className="flex-1 min-w-0 text-left"
@@ -2142,8 +2207,8 @@ export default function App() {
                 <AppHeader
                     title={t.imageResultTitle}
                     subtitle={`${imageResult.images.length} ${t.imagesGenerated}`}
-                    backIcon={imageResult.fromHistory ? 'arrow' : 'home'}
-                    onBack={() => setView(imageResult.fromHistory ? 'history' : 'home')}
+                    onBack={goBackInApp}
+                    backLabel={t.back}
                     rightSlot={
                         <span
                             className="px-2.5 py-1 rounded-full text-[11px] font-bold border"
@@ -2190,6 +2255,7 @@ export default function App() {
                                     type="button"
                                     onClick={() => {
                                         setImageZoom(1);
+                                        pushModalState('image');
                                         setImageModalIdx(idx);
                                     }}
                                     className="relative aspect-[4/5] w-full overflow-hidden"
@@ -2276,7 +2342,7 @@ export default function App() {
                             </div>
                             <button
                                 type="button"
-                                onClick={() => setImageModalIdx(null)}
+                                onClick={goBackInApp}
                                 className="w-10 h-10 rounded-xl bg-white/10 text-white flex items-center justify-center"
                             >
                                 <Icons.Close className="w-5 h-5" />
@@ -2380,7 +2446,8 @@ export default function App() {
                             ? `${history.length} ${t.historyCountSuffix}`
                             : undefined
                     }
-                    onBack={() => setView('home')}
+                    onBack={goBackInApp}
+                    backLabel={t.back}
                     rightSlot={
                         history.length > 0 ? (
                             <button
@@ -2536,7 +2603,7 @@ export default function App() {
     // =========================================================
     return (
         <div className="min-h-screen flex flex-col pb-10" style={{ backgroundColor: 'var(--bg)' }}>
-            <AppHeader title={t.settingsTitle} onBack={() => setView('home')} />
+            <AppHeader title={t.settingsTitle} onBack={goBackInApp} backLabel={t.back} />
 
             <main className="max-w-3xl w-full mx-auto px-4 pt-5 flex-1 flex flex-col gap-5">
                 {/* Appearance */}
@@ -2736,7 +2803,7 @@ export default function App() {
                     </span>
                     <button
                         type="button"
-                        onClick={() => setView('history')}
+                        onClick={() => navigateTo('history')}
                         className="rounded-2xl border p-4 flex items-center justify-between text-left"
                         style={{
                             backgroundColor: 'var(--surface)',
