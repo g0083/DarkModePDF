@@ -1,47 +1,99 @@
 # PDF Studio (DarkModePDF)
 
-多機能なPDFユーティリティアプリです。PDFのスマートダークモード変換、パスワード保護・解除、結合、ページ抽出、ページ回転などを端末ローカルで高速に実行できます。
+PDFのダークモード変換、画像書き出し、結合、ページ抽出、回転、パスワード保護・解除を **100%端末ローカル処理** で実行できる多機能PDFツールボックスです。
+Androidアプリ版（React Native / Expo）と、インストール不要ですぐに使える **Web / PWA版（React / Vite）** の両方を提供しており、デザイン・変換コア・全7ツールの機能を統一しています。
 
----
+## Web / PWA版（ブラウザですぐに使う）
 
-## 📱 最新版 APK のダウンロード（Android実機インストール用）
+インストール不要で、PC・スマートフォンのブラウザから全7ツールを利用できます。すべての処理はブラウザ内で完結し、PDFファイルが外部サーバーへ送信されることはありません。
 
-以下のリンクをスマートフォンのブラウザでタップすると、直接最新のAPKファイルをダウンロードしてインストールできます：
+- **Web / PWA版を開く**: [https://g0083.github.io/DarkModePDFonWEBandPWA/](https://g0083.github.io/DarkModePDFonWEBandPWA/)
+- **Web / PWA公開リポジトリ**: [g0083/DarkModePDFonWEBandPWA](https://github.com/g0083/DarkModePDFonWEBandPWA)
+- **主な特徴**:
+  - モバイルアプリ版と同じ **Swiss Minimal / Bento Utility** デザイン・全7ツールを搭載
+  - **PWA対応**: ホーム画面へ追加してオフライン動作可能
+  - **ブラウザ内履歴（IndexedDB）**: 変換したPDF・画像をブラウザ内に保持し、履歴画面から直接プレビュー・再ダウンロード・共有が可能
+  - **アプリ内戻るナビゲーション**: 端末・ブラウザの「戻る」操作でもページ離脱せずアプリ内の前画面／モーダル終了として動作
+  - **広告なし**: 画面を遮るバナー広告を無効化したクリーンな表示
 
-👉 **[PDFStudio-latest-arm64.apk をダウンロード (約43MB)](https://github.com/g0083/DarkModePDF/raw/main/releases/PDFStudio-latest-arm64.apk)**
+## Android版 APK のダウンロード
+
+Android実機へ直接インストールする場合は、以下のAPKを利用できます。
+
+- **[PDFStudio-latest-arm64.apk をダウンロード](https://github.com/g0083/DarkModePDF/raw/main/releases/PDFStudio-latest-arm64.apk)**
 
 > [!NOTE]
-> - 対応端末: Android 7.0 (API 24) 以上（Pixel, Galaxy, Xperia, AQUOS, Xiaomi, OPPO等の現代のAndroid端末全般・arm64-v8a対応）
-> - 初回インストール時は「提供元不明のアプリのインストールを許可」を有効にしてください。
+> - 対応端末: Android 7.0 (API 24) 以上（arm64-v8a対応）
+> - 初回インストール時は端末設定で「提供元不明のアプリのインストール」を許可してください。
 
----
+## 主な機能（モバイル版・Web版共通）
 
-## ✨ 主な機能
+### 7つのPDFツール
+1. **ダークモード変換（Dark Mode）**
+   - **スマート（推奨）**: 画像・図形の色を保持したまま、背景を黒・文字を白へ高精度に反転（トークナイザによる色演算子解析、CropBox原点対応、Form XObject再帰処理）。
+   - **標準**: テキストと画像をすべて反転（`/ImageMask`・`/Indexed`・`/ICCBased` 安全処理対応）。
+   - **ラスタライズ**: ページを画像化して反転し、特殊なレイアウト崩れを防止（Android版はネイティブ `PdfPageRenderer`、Web版は `pdf.js` + Canvas で高速描画）。
+   - **単一・一括変換 & プレビュー**: 単一ファイル時は横スクロール全ページプレビュー、複数ファイル時はファイル一覧からタップして全画面横スクロールプレビューを確認可能。
+2. **PDFを画像に変換（PDF to Image）**
+   - 出力形式: **JPEG / PNG（可逆圧縮）/ WebP**
+   - 解像度: **100 / 150 / 200 / 300 DPI**、画質: **10%〜100%**
+   - サムネイル一覧から対象ページを視覚的に選択し、生成後はズーム対応の拡大プレビュー・個別保存／一括保存・共有が可能。
+3. **PDF結合（Merge）**
+   - 複数PDFを追加して順序を上下に入れ替えながら1つに統合。
+   - **ファイル別のページ選択プレビュー** を備え、各PDFから必要なページだけを選んで結合可能。
+4. **ページ抽出（Split）**
+   - サムネイル一覧・拡大プレビューを確認しながら、必要なページだけを選択して新しいPDFとして書き出し。
+5. **ページ回転（Rotate）**
+   - `+90° / +180° / +270°` の回転角を選択すると、横スクロール全ページプレビューへ即座に反映して確認可能。
+6. **パスワード解除（Unlock）**
+   - RC4 / AES-128 / AES-256 で暗号化されたPDFをパスワード入力で復号。入力後のライブ横スクロールプレビューに対応。
+7. **パスワード保護（Protect）**
+   - 横スクロールで内容を確認しながら、パスワードを設定してPDFを暗号化保存。
 
-- 🌙 **スマートダークモード変換**:
-  - 画像や図形の色を保持したまま、白背景を黒に、黒文字を白に美しく反転。
-  - 標準モード（すべて反転）、ラスタライズモードも選択可能。
-  - リアルタイムプレビュー対応。
-- ✂️ **ページ抽出（Split）**:
-  - PDF全ページのプレビューを見ながら、タップで抽出したいページを視覚的にチェック選択。
-  - すべて選択 / 選択解除のクイック操作。
-- 📑 **PDF結合（Merge）**:
-  - 複数のPDFを追加し、▲ ▼ ボタンで並び替えながら1つのPDFに統合。
-- 🔄 **ページ回転（Rotate）**:
-  - プレビューを見ながら90度単位で向きを回転。
-- 🔓 **パスワード解除（Unlock）**:
-  - パスワード保護されたPDFのセキュリティロックを解除。
-- 🔒 **パスワード保護（Protect）**:
-  - パスワードを設定して暗号化保存。
-- 🕒 **変換履歴 & 共有**:
-  - 変換済みファイルを履歴からワンタップで保存・共有。
+### UI・使いやすさ
+- **Swiss Minimal / Bento Utility デザイン**: モノトーンサーフェス＋単色アクセントによる視認性の高いBentoグリッド構成。
+- **テーマ切替**: 設定画面から **端末設定（デフォルト）／ライト／ダーク** を即時切替・永続化。
+- **変換履歴の直接プレビュー・再共有**: ホームの「すべて見る」またはヘッダーアイコンから専用履歴画面を開き、変換済みPDF・画像の直接プレビュー、再共有／保存、個別削除・一括消去が可能。
+- **統一された戻る操作**: 全サブ画面に「戻る」ボタンを配置し、Android端末の戻る操作・Webブラウザの戻る操作のどちらにも対応。
 
----
+## リポジトリ構成
 
-## 🛠 技術スタック
+```text
+DarkModePDF/
+├── app/                # モバイル版画面 (Expo Router スタック構成)
+├── components/         # モバイル版UIコンポーネント (AppHeader, HorizontalPdfPreview, ZoomableImage 等)
+├── theme/              # モバイル版テーマコンテキスト & トークン
+├── utils/              # モバイル版PDF処理アダプタ・設定ストレージ
+├── plugins/            # AndroidネイティブPDFレンダラー Expo Config Plugin
+├── shared/             # モバイル版・Web版 共通コア
+│   ├── pdfCore.ts          # 純粋Uint8Array PDF変換・結合・抽出・回転エンジン
+│   ├── customPdfDecrypt.ts # RC4 / AES-128 / AES-256 復号エンジン
+│   └── tokens.ts           # 共通カラーパレット・余白・ツール型定義
+├── web-app/            # Web / PWA版ソースコード (React + TypeScript + Vite + Tailwind CSS)
+└── html/               # web-app の本番ビルド出力 (DarkModePDFonWEBandPWA へ配信)
+```
 
-- **React Native / Expo** (Expo Router, expo-file-system, expo-document-picker)
-- **TypeScript**
-- **pdf-lib** / **pako** (ローカルでのPDF解析・圧縮解除・再構築)
-- **react-native-pdf** (リアルタイムプレビュー)
-- **react-native-pdf-thumbnail** (サムネイル生成)
+## 技術スタック
+
+- **共通コア (`shared/`)**: TypeScript, `pdf-lib`, `pako`, `@pdfsmaller/pdf-decrypt`, `@pdfsmaller/pdf-encrypt`, `aes-js`
+- **モバイル版**: React Native, Expo (Expo Router), `react-native-pdf`, `react-native-pdf-thumbnail`, `react-native-gesture-handler`, `react-native-reanimated`, カスタムAndroidネイティブモジュール (`PdfPageRendererModule`)
+- **Web / PWA版**: React 19, Vite, Tailwind CSS v4, `react-pdf` (`pdfjs-dist`), `react-dropzone`, IndexedDB, Service Worker
+
+## 開発・ビルド手順
+
+### モバイル版（Expo / Android）
+```bash
+npm install
+npx tsc --noEmit
+npx expo lint
+npm run android
+```
+
+### Web / PWA版（`web-app/`）
+```bash
+cd web-app
+npm install
+npm run dev      # ローカル開発サーバー
+npm run build    # TypeScript検証 + ../html へ本番ビルド
+npm run lint     # ESLint検証
+```
