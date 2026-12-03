@@ -108,6 +108,21 @@ export default function ToolScreen() {
     const [mergeMeta, setMergeMeta] = useState<Record<string, MergeFileMeta>>({});
     const fileIdMapRef = useRef<WeakMap<DocumentPicker.DocumentPickerAsset, string>>(new WeakMap());
     const fileIdCounterRef = useRef<number>(0);
+    const pdfLoadSeqRef = useRef<number>(0);
+    const formatToolError = useCallback(
+        (raw?: string) => {
+            if (raw === 'FILE_SIZE_TOO_LARGE') {
+                return t('fileSizeTooLarge', { defaultValue: 'File exceeds 30MB size limit.' });
+            }
+            if (raw === 'PDF_ENCRYPTED') {
+                return t('pdfEncryptedError', {
+                    defaultValue: 'This PDF is password-protected. Please unlock it first.',
+                });
+            }
+            return raw || 'Operation failed';
+        },
+        [t]
+    );
     const getFileKey = useCallback((file: DocumentPicker.DocumentPickerAsset) => {
         let id = fileIdMapRef.current.get(file);
         if (!id) {
@@ -164,16 +179,19 @@ export default function ToolScreen() {
         }
     };
 
-    const handleFilesSelected = async (files: DocumentPicker.DocumentPickerAsset[]) => {
+    const handleFilesSelected = async (
+        files: DocumentPicker.DocumentPickerAsset[],
+        replaceExisting: boolean = false
+    ) => {
         if (files.length === 0) return;
 
         if (toolId === 'merge') {
             const uniqueFiles = files.map((f) => ({ ...f }));
-            const combined = [...selectedFiles, ...uniqueFiles];
+            const combined = replaceExisting ? uniqueFiles : [...selectedFiles, ...uniqueFiles];
             setSelectedFiles(combined);
             updateOutputFilename('merged.pdf');
             uniqueFiles.forEach((f) => loadMergeFileInfo(getFileKey(f), f.uri));
-        } else if (toolId === 'darkmode' && selectedFiles.length > 0 && files.length > 0) {
+        } else if (toolId === 'darkmode' && !replaceExisting && selectedFiles.length > 0 && files.length > 0) {
             const combined = [...selectedFiles, ...files];
             setSelectedFiles(combined);
             updateOutputFilename(combined[0].name);
@@ -188,15 +206,18 @@ export default function ToolScreen() {
     };
 
     const loadPdfInfo = async (uri: string) => {
+        const seq = ++pdfLoadSeqRef.current;
         try {
             setIsLoadingPages(true);
             setThumbnails([]);
             const base64 = await FileSystem.readAsStringAsync(uri, { encoding: 'base64' });
+            if (seq !== pdfLoadSeqRef.current) return;
             const doc = await PDFDocument.load(base64, { ignoreEncryption: true });
+            if (seq !== pdfLoadSeqRef.current) return;
             if ((doc as any).isEncrypted === true) {
                 setIsLoadingPages(false);
                 setTotalPages(0);
-                Alert.alert(t('error'), t('pdfEncryptedError', { defaultValue: 'This PDF is password-protected. Please unlock it first.' }));
+                Alert.alert(t('error'), formatToolError('PDF_ENCRYPTED'));
                 return;
             }
             const count = doc.getPageCount();
@@ -218,7 +239,9 @@ export default function ToolScreen() {
                 const thumbs: string[] = [];
                 const limit = Math.min(count, 50);
                 for (let i = 0; i < limit; i++) {
+                    if (seq !== pdfLoadSeqRef.current) return;
                     const thumb = await PdfThumbnail.generate(uri, i, 60);
+                    if (seq !== pdfLoadSeqRef.current) return;
                     thumbs.push(thumb.uri);
                     if (i === 0 || (i + 1) % 3 === 0 || i === limit - 1) {
                         setThumbnails([...thumbs]);
@@ -229,7 +252,9 @@ export default function ToolScreen() {
             }
         } catch (e) {
             console.warn('Could not parse PDF pages:', e);
-            setIsLoadingPages(false);
+            if (seq === pdfLoadSeqRef.current) {
+                setIsLoadingPages(false);
+            }
         }
     };
 
@@ -350,7 +375,7 @@ export default function ToolScreen() {
         setImageQuality((prev) => Math.min(100, Math.max(10, prev + delta)));
     };
 
-    const pickDocument = async () => {
+    const pickDocument = async (replaceExisting: boolean = false) => {
         try {
             const isMultiple = toolId === 'merge' || toolId === 'darkmode';
             const result = await DocumentPicker.getDocumentAsync({
@@ -360,7 +385,7 @@ export default function ToolScreen() {
             });
 
             if (!result.canceled && result.assets && result.assets.length > 0) {
-                handleFilesSelected(result.assets);
+                handleFilesSelected(result.assets, replaceExisting);
             }
         } catch (err) {
             console.error(err);
@@ -589,8 +614,9 @@ export default function ToolScreen() {
                     });
                 }, 100);
             } else {
-                setStatus(t('error') + ': ' + (result.error || 'Operation failed'));
-                Alert.alert(t('error'), result.error || 'Operation failed');
+                const friendlyErr = formatToolError(result.error);
+                setStatus(t('error') + ': ' + friendlyErr);
+                Alert.alert(t('error'), friendlyErr);
                 setIsProcessing(false);
             }
         } catch (e) {
@@ -729,7 +755,7 @@ export default function ToolScreen() {
                                     borderColor: theme.accentBorder,
                                 },
                             ]}
-                            onPress={pickDocument}
+                            onPress={() => pickDocument(false)}
                             accessibilityRole="button"
                         >
                             <View
@@ -778,7 +804,7 @@ export default function ToolScreen() {
                                                     borderColor: theme.accentBorder,
                                                 },
                                             ]}
-                                            onPress={pickDocument}
+                                            onPress={() => pickDocument(false)}
                                             accessibilityRole="button"
                                         >
                                             <Ionicons name="add" size={16} color={theme.accent} />
@@ -1092,7 +1118,7 @@ export default function ToolScreen() {
                                                     borderColor: theme.border,
                                                 },
                                             ]}
-                                            onPress={pickDocument}
+                                            onPress={() => pickDocument(true)}
                                             accessibilityRole="button"
                                         >
                                             <Text
@@ -1697,7 +1723,7 @@ export default function ToolScreen() {
                                                     borderColor: theme.border,
                                                 },
                                             ]}
-                                            onPress={pickDocument}
+                                            onPress={() => pickDocument(false)}
                                             accessibilityRole="button"
                                         >
                                             <Text
@@ -1727,7 +1753,7 @@ export default function ToolScreen() {
                                                             borderColor: theme.accentBorder,
                                                         },
                                                     ]}
-                                                    onPress={pickDocument}
+                                                    onPress={() => pickDocument(false)}
                                                     accessibilityRole="button"
                                                 >
                                                     <Ionicons name="add" size={16} color={theme.accent} />
@@ -1997,7 +2023,8 @@ export default function ToolScreen() {
                                 </View>
                             )}
 
-                            {/* Output Filename Field */}
+                            {/* Output Filename Field (hidden in Batch Dark Mode where per-file suffix is used) */}
+                            {!(toolId === 'darkmode' && selectedFiles.length > 1) && (
                             <View style={styles.optionBlock}>
                                 <Text style={[styles.optionHeading, { color: theme.textMuted }]}>
                                     {toolId === 'pdf2image'
@@ -2038,6 +2065,8 @@ export default function ToolScreen() {
                                     </Text>
                                 )}
                             </View>
+
+                            )}
 
                             {/* Primary Action Button */}
                             <Pressable

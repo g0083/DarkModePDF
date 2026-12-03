@@ -2,7 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import * as FileSystem from 'expo-file-system/legacy';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import * as Sharing from 'expo-sharing';
-import React, { useCallback } from 'react';
+import React, { useCallback, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
     Alert,
@@ -34,6 +34,7 @@ export default function ResultScreen() {
     const { theme } = useAppTheme();
 
     const openedFromHistory = fromHistory === 'true';
+    const [previewError, setPreviewError] = useState<'encrypted' | 'generic' | null>(null);
 
     const handleBack = useCallback(() => {
         if (router.canGoBack()) {
@@ -41,6 +42,10 @@ export default function ResultScreen() {
         } else {
             router.replace('/');
         }
+    }, [router]);
+
+    const handleGoHome = useCallback(() => {
+        router.replace('/');
     }, [router]);
 
     useAndroidBackHandler(
@@ -125,14 +130,38 @@ export default function ResultScreen() {
             />
 
             <View style={[styles.pdfWrapper, { backgroundColor: theme.surfaceElevated }]}>
-                <Pdf
-                    source={{ uri, cache: false }}
-                    onError={(error) => {
-                        console.log(error);
-                        Alert.alert(t('error'), String(error));
-                    }}
-                    style={[styles.pdf, { backgroundColor: theme.surfaceElevated }]}
-                />
+                {previewError ? (
+                    <View style={styles.errorContainer}>
+                        <Ionicons
+                            name={previewError === 'encrypted' ? 'lock-closed-outline' : 'document-outline'}
+                            size={40}
+                            color={theme.textMuted}
+                            style={{ marginBottom: spacing.md }}
+                        />
+                        <Text style={[styles.errorText, { color: theme.textSecondary, textAlign: 'center' }]}>
+                            {previewError === 'encrypted'
+                                ? t('protectedPreviewUnavailable', {
+                                      defaultValue: 'Password-protected PDF (preview unavailable). You can still save or share the file below.',
+                                  })
+                                : t('previewUnavailable', {
+                                      defaultValue: 'Preview unavailable. You can still save or share the file below.',
+                                  })}
+                        </Text>
+                    </View>
+                ) : (
+                    <Pdf
+                        source={{ uri, cache: false }}
+                        onError={(error) => {
+                            const msg = String(error || '').toLowerCase();
+                            if (msg.includes('password') || msg.includes('encrypt') || msg.includes('security')) {
+                                setPreviewError('encrypted');
+                            } else {
+                                setPreviewError('generic');
+                            }
+                        }}
+                        style={[styles.pdf, { backgroundColor: theme.surfaceElevated }]}
+                    />
+                )}
             </View>
 
             <View
@@ -188,7 +217,7 @@ export default function ResultScreen() {
                 </View>
 
                 <Pressable
-                    onPress={handleBack}
+                    onPress={openedFromHistory ? handleBack : handleGoHome}
                     accessibilityRole="button"
                     style={({ pressed }) => [
                         styles.ghostButton,

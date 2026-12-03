@@ -35,7 +35,7 @@ import { translations, type Language, type TranslationType } from './translation
 import 'react-pdf/dist/Page/AnnotationLayer.css';
 import 'react-pdf/dist/Page/TextLayer.css';
 
-pdfjs.GlobalWorkerOptions.workerSrc = `https://unpkg.com/pdfjs-dist@${pdfjs.version}/build/pdf.worker.min.mjs`;
+pdfjs.GlobalWorkerOptions.workerSrc = `${import.meta.env.BASE_URL}pdf.worker.min.mjs`;
 
 interface BeforeInstallPromptEvent extends Event {
     prompt: () => Promise<void>;
@@ -213,6 +213,14 @@ export default function App() {
 
     useEffect(() => {
         const onPopState = () => {
+            if (isProcessingRef.current) {
+                const stack = viewStackRef.current;
+                window.history.pushState(
+                    { appView: stack[stack.length - 1], depth: stack.length - 1 },
+                    ''
+                );
+                return;
+            }
             if (modalOpenRef.current === 'page') {
                 modalOpenRef.current = null;
                 setPreviewModalPage(null);
@@ -296,6 +304,12 @@ export default function App() {
 
     // Processing & error feedback
     const [isProcessing, setIsProcessing] = useState<boolean>(false);
+    const isProcessingRef = useRef<boolean>(false);
+    const replaceOnPickRef = useRef<boolean>(false);
+    const pageLoadSeqRef = useRef<number>(0);
+    useEffect(() => {
+        isProcessingRef.current = isProcessing;
+    }, [isProcessing]);
     const [progressText, setProgressText] = useState<string>('');
     const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -495,12 +509,14 @@ export default function App() {
     };
 
     const loadPagesForFile = useCallback(async (file: File, tool: ToolType) => {
+        const seq = ++pageLoadSeqRef.current;
         setIsLoadingPages(true);
         setThumbnails({});
         setTotalPages(0);
         try {
             let initializedSelection = false;
             const total = await renderPdfThumbnailsWeb(file, (idx, dataUrl, count) => {
+                if (seq !== pageLoadSeqRef.current) return;
                 setTotalPages(count);
                 if (!initializedSelection) {
                     initializedSelection = true;
@@ -514,7 +530,9 @@ export default function App() {
                 }
                 setThumbnails((prev) => ({ ...prev, [idx]: dataUrl }));
             });
-            setTotalPages(total);
+            if (seq === pageLoadSeqRef.current) {
+                setTotalPages(total);
+            }
         } catch (err) {
             console.warn('Thumbnail load error:', err);
             const msg = ((err as Error)?.message || '').toLowerCase();
@@ -611,8 +629,10 @@ export default function App() {
                 });
                 uniqueIncoming.forEach((f) => loadMergeFilePages(f));
             } else if (activeTool === 'darkmode') {
+                const shouldReplace = replaceOnPickRef.current;
+                replaceOnPickRef.current = false;
                 setSelectedFiles((prev) => {
-                    const combined = prev.length > 0 ? [...prev, ...incoming] : incoming;
+                    const combined = !shouldReplace && prev.length > 0 ? [...prev, ...incoming] : incoming;
                     setOutputFilename(computeDefaultFilename('darkmode', combined[0].name));
                     return combined;
                 });
@@ -720,7 +740,11 @@ export default function App() {
                 });
             }
             const next = prev.filter((_, idx) => idx !== index);
-            if (next.length === 0) setOutputFilename('');
+            if (next.length === 0) {
+                setOutputFilename('');
+            } else if (index === 0 && activeTool !== 'merge') {
+                setOutputFilename(computeDefaultFilename(activeTool, next[0].name));
+            }
             return next;
         });
     };
@@ -752,15 +776,19 @@ export default function App() {
 
                     if (res.success && res.blob && res.url) {
                         results.push({ filename: outName, url: res.url, blob: res.blob, success: true });
-                        await WebHistoryStorage.add({
-                            filename: outName,
-                            date: Date.now(),
-                            mode: conversionMode,
-                            tool: 'darkmode',
-                            fileType: 'pdf',
-                            size: res.blob.size,
-                            blob: res.blob,
-                        });
+                        try {
+                            await WebHistoryStorage.add({
+                                filename: outName,
+                                date: Date.now(),
+                                mode: conversionMode,
+                                tool: 'darkmode',
+                                fileType: 'pdf',
+                                size: res.blob.size,
+                                blob: res.blob,
+                            });
+                        } catch (histErr) {
+                            console.warn('Batch history save skipped:', histErr);
+                        }
                     } else {
                         results.push({ filename: outName, success: false, error: res.error });
                     }
@@ -1614,7 +1642,10 @@ export default function App() {
                                         </div>
                                         <button
                                             type="button"
-                                            onClick={openFileDialog}
+                                            onClick={() => {
+                                                replaceOnPickRef.current = true;
+                                                openFileDialog();
+                                            }}
                                             className="h-9 px-3 rounded-lg border text-xs font-bold shrink-0"
                                             style={{
                                                 backgroundColor: 'var(--surface-elevated)',
@@ -2112,7 +2143,7 @@ export default function App() {
                                                 password={activeTool === 'unlock' ? passwordInput : undefined}
                                                 loadingText={t.loadingPdf}
                                                 errorText={t.failedLoadPdf}
-                                                lockedText={t.passwordPlaceholder}
+                                                lockedText={activeTool === 'unlock' ? t.passwordPlaceholder : 'This PDF is password-protected.'}
                                             />
                                         </div>
                                     ) : null}
@@ -2505,6 +2536,7 @@ export default function App() {
                             url={singleResult.url}
                             loadingText={t.loadingPdf}
                             errorText={t.failedLoadPdf}
+                            lockedText="Password-protected PDF (preview unavailable). You can still save or share the file above."
                         />
                     </div>
                 </main>
@@ -3072,6 +3104,26 @@ export default function App() {
                     )}
                 </main>
 
+            </div>
+        );
+    }
+
+    // Fallback guard if view is result/image-result with cleared state
+    if (view !== 'settings') {
+        return (
+            <div className="min-h-screen flex flex-col items-center justify-center p-6 gap-4" style={{ backgroundColor: 'var(--bg)' }}>
+                <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>{t.failedLoadPdf}</p>
+                <button
+                    type="button"
+                    onClick={() => {
+                        viewStackRef.current = ['home'];
+                        setView('home');
+                    }}
+                    className="h-10 px-4 rounded-xl text-sm font-bold"
+                    style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-on)' }}
+                >
+                    {t.back}
+                </button>
             </div>
         );
     }

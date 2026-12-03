@@ -5,7 +5,6 @@ import { pdfjs } from 'react-pdf';
 import { fullDecryptPDF } from '../../shared/customPdfDecrypt';
 import {
     invertPdfBytes,
-    mergePdfBytes,
     rotatePdfBytes,
     splitPdfBytes,
     type CoreProgressCallback,
@@ -364,8 +363,25 @@ export async function mergePdfsWeb(
     perFilePages?: (number[] | undefined)[]
 ): Promise<PdfOperationResult> {
     try {
-        const buffers = await Promise.all(files.map((f) => f.arrayBuffer()));
-        const saved = await mergePdfBytes(buffers, onProgress, perFilePages);
+        const merged = await PDFDocument.create();
+        for (let i = 0; i < files.length; i++) {
+            onProgress?.(i + 1, files.length);
+            const buf = await files[i].arrayBuffer();
+            const doc = await PDFDocument.load(buf, { updateMetadata: false });
+            const total = doc.getPageCount();
+            const requested = perFilePages?.[i];
+            const indices =
+                requested !== undefined
+                    ? requested.map((p) => p - 1).filter((idx) => idx >= 0 && idx < total)
+                    : doc.getPageIndices();
+            if (indices.length === 0) continue;
+            const copied = await merged.copyPages(doc, indices);
+            copied.forEach((p) => merged.addPage(p));
+        }
+        if (merged.getPageCount() === 0) {
+            return { success: false, error: 'No pages selected to merge.' };
+        }
+        const saved = await merged.save({ useObjectStreams: false });
         return toPdfResult(saved, outputFilename);
     } catch (error) {
         if (isEncryptedPdfError(error)) {

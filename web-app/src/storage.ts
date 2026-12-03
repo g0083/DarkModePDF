@@ -83,8 +83,13 @@ const DB_VERSION = 1;
 const STORE_NAME = 'history';
 const MAX_HISTORY_ITEMS = 30;
 
+let cachedDbPromise: Promise<IDBDatabase> | null = null;
+
 function openDb(): Promise<IDBDatabase> {
-    return new Promise((resolve, reject) => {
+    if (cachedDbPromise) {
+        return cachedDbPromise;
+    }
+    cachedDbPromise = new Promise<IDBDatabase>((resolve, reject) => {
         const req = indexedDB.open(DB_NAME, DB_VERSION);
         req.onupgradeneeded = () => {
             const db = req.result;
@@ -92,10 +97,49 @@ function openDb(): Promise<IDBDatabase> {
                 db.createObjectStore(STORE_NAME, { keyPath: 'id' });
             }
         };
-        req.onsuccess = () => resolve(req.result);
-        req.onerror = () => reject(req.error);
+        req.onsuccess = () => {
+            const db = req.result;
+            db.onclose = () => {
+                cachedDbPromise = null;
+            };
+            db.onversionchange = () => {
+                db.close();
+                cachedDbPromise = null;
+            };
+            resolve(db);
+        };
+        req.onerror = () => {
+            cachedDbPromise = null;
+            reject(req.error);
+        };
     });
+    return cachedDbPromise;
 }
+
+const putRecord = (db: IDBDatabase, item: HistoryRecord): Promise<void> =>
+    new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        tx.objectStore(STORE_NAME).put(item);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error || new Error('Transaction aborted'));
+    });
+
+const deleteIds = (db: IDBDatabase, ids: string[]): Promise<void> =>
+    new Promise<void>((resolve, reject) => {
+        if (ids.length === 0) {
+            resolve();
+            return;
+        }
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        const store = tx.objectStore(STORE_NAME);
+        for (const id of ids) {
+            store.delete(id);
+        }
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error || new Error('Transaction aborted'));
+    });
 
 export const WebHistoryStorage = {
     async getAll(): Promise<HistoryRecord[]> {
@@ -124,22 +168,27 @@ export const WebHistoryStorage = {
         };
         try {
             const db = await openDb();
-            await new Promise<void>((resolve, reject) => {
-                const tx = db.transaction(STORE_NAME, 'readwrite');
-                tx.objectStore(STORE_NAME).put(item);
-                tx.oncomplete = () => resolve();
-                tx.onerror = () => reject(tx.error);
-            });
+            try {
+                await putRecord(db, item);
+            } catch (putErr) {
+                const name = (putErr as { name?: string })?.name || '';
+                if (name === 'QuotaExceededError') {
+                    // Evict oldest half of history and retry once
+                    const existing = await this.getAll();
+                    const evictCount = Math.max(1, Math.ceil(existing.length / 2));
+                    const oldestIds = existing.slice(-evictCount).map((r) => r.id);
+                    await deleteIds(db, oldestIds);
+                    await putRecord(db, item);
+                } else {
+                    throw putErr;
+                }
+            }
 
-            // Prune beyond MAX_HISTORY_ITEMS
+            // Await pruning beyond MAX_HISTORY_ITEMS
             const all = await this.getAll();
             if (all.length > MAX_HISTORY_ITEMS) {
-                const toDelete = all.slice(MAX_HISTORY_ITEMS);
-                const tx = db.transaction(STORE_NAME, 'readwrite');
-                const store = tx.objectStore(STORE_NAME);
-                for (const old of toDelete) {
-                    store.delete(old.id);
-                }
+                const toDelete = all.slice(MAX_HISTORY_ITEMS).map((old) => old.id);
+                await deleteIds(db, toDelete);
             }
         } catch (err) {
             console.warn('IndexedDB history save failed:', err);
@@ -150,12 +199,7 @@ export const WebHistoryStorage = {
     async remove(id: string): Promise<void> {
         try {
             const db = await openDb();
-            await new Promise<void>((resolve, reject) => {
-                const tx = db.transaction(STORE_NAME, 'readwrite');
-                tx.objectStore(STORE_NAME).delete(id);
-                tx.oncomplete = () => resolve();
-                tx.onerror = () => reject(tx.error);
-            });
+            await deleteIds(db, [id]);
         } catch (err) {
             console.warn('IndexedDB history delete failed:', err);
         }

@@ -233,11 +233,19 @@ export default function BatchResultScreen() {
                                 >
                                     {result.filename}
                                 </Text>
-                                {result.success && (
+                                {result.success ? (
                                     <Text style={[styles.tapHint, { color: theme.textMuted }]}>
                                         {t('tapToPreview')}
                                     </Text>
-                                )}
+                                ) : result.error ? (
+                                    <Text style={[styles.tapHint, { color: theme.danger }]} numberOfLines={2}>
+                                        {result.error === 'FILE_SIZE_TOO_LARGE'
+                                            ? t('fileSizeTooLarge', { defaultValue: 'File exceeds 30MB size limit.' })
+                                            : result.error === 'PDF_ENCRYPTED'
+                                              ? t('pdfEncryptedError', { defaultValue: 'This PDF is password-protected. Please unlock it first.' })
+                                              : result.error}
+                                    </Text>
+                                ) : null}
                             </View>
                         </Pressable>
 

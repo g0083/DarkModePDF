@@ -301,11 +301,12 @@ class PdfPageRendererModule(reactContext: ReactApplicationContext) :
           }
           else -> Bitmap.CompressFormat.JPEG
         }
-        val ok = bitmap.compress(
-          compressFormat,
-          if (normalizedFormat == "png") 100 else clampedQuality,
-          out
-        )
+        val effectiveQuality = when {
+          normalizedFormat == "png" -> 100
+          normalizedFormat == "webp" && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && clampedQuality >= 100 -> 75
+          else -> clampedQuality
+        }
+        val ok = bitmap.compress(compressFormat, effectiveQuality, out)
         if (!ok) {
           throw RuntimeException("Failed to compress bitmap as $normalizedFormat")
         }
@@ -353,7 +354,7 @@ class PdfPageRendererModule(reactContext: ReactApplicationContext) :
   private fun resolveOutputFile(outputPath: String?, page: Int, ext: String): File {
     if (!outputPath.isNullOrBlank()) {
       val resolvedPath = if (outputPath.startsWith("file://")) {
-        Uri.parse(outputPath).path ?: outputPath.removePrefix("file://")
+        Uri.decode(outputPath.removePrefix("file://"))
       } else {
         outputPath
       }
@@ -372,13 +373,19 @@ class PdfPageRendererModule(reactContext: ReactApplicationContext) :
   }
 
   private fun openFileDescriptor(filePath: String): ParcelFileDescriptor? {
-    val uri = Uri.parse(filePath)
-    return when {
-      ContentResolver.SCHEME_CONTENT == uri.scheme || ContentResolver.SCHEME_FILE == uri.scheme -> {
-        reactApplicationContext.contentResolver.openFileDescriptor(uri, "r")
+    if (filePath.startsWith("file://")) {
+      val localFile = File(Uri.decode(filePath.removePrefix("file://")))
+      if (localFile.exists()) {
+        return ParcelFileDescriptor.open(localFile, ParcelFileDescriptor.MODE_READ_ONLY)
       }
-      filePath.startsWith("/") -> {
-        ParcelFileDescriptor.open(File(filePath), ParcelFileDescriptor.MODE_READ_ONLY)
+    }
+    if (filePath.startsWith("/")) {
+      return ParcelFileDescriptor.open(File(filePath), ParcelFileDescriptor.MODE_READ_ONLY)
+    }
+    val uri = Uri.parse(filePath)
+    return when (uri.scheme) {
+      ContentResolver.SCHEME_CONTENT, ContentResolver.SCHEME_FILE -> {
+        reactApplicationContext.contentResolver.openFileDescriptor(uri, "r")
       }
       else -> null
     }
