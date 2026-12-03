@@ -13,6 +13,135 @@ interface PdfPreviewProps {
     lockedText?: string;
 }
 
+interface LazyPageCardProps {
+    pageNumber: number;
+    numPages: number;
+    baseWidth: number;
+    maxBoxWidth: number;
+    rotation: 0 | 90 | 180 | 270;
+    horizontal: boolean;
+    singlePage: boolean;
+    eager: boolean;
+}
+
+const LazyPageCard: React.FC<LazyPageCardProps> = memo(
+    ({
+        pageNumber,
+        numPages,
+        baseWidth,
+        maxBoxWidth,
+        rotation,
+        horizontal,
+        singlePage,
+        eager,
+    }) => {
+        const containerRef = useRef<HTMLDivElement | null>(null);
+        const [shouldRender, setShouldRender] = useState(
+            () => eager || typeof IntersectionObserver === 'undefined'
+        );
+        const [aspectRatio, setAspectRatio] = useState<number>(1.414); // default A4 aspect
+
+        useEffect(() => {
+            if (eager || shouldRender) return;
+            const el = containerRef.current;
+            if (!el || typeof IntersectionObserver === 'undefined') {
+                return;
+            }
+            const observer = new IntersectionObserver(
+                (entries) => {
+                    if (entries.some((e) => e.isIntersecting)) {
+                        setShouldRender(true);
+                        observer.disconnect();
+                    }
+                },
+                { rootMargin: '400px' }
+            );
+            observer.observe(el);
+            return () => observer.disconnect();
+        }, [eager, shouldRender]);
+
+        const naturalWidth = baseWidth;
+        const naturalHeight = Math.max(1, Math.round(baseWidth * aspectRatio));
+        const isQuarterTurn = rotation === 90 || rotation === 270;
+        const rotatedW = isQuarterTurn ? naturalHeight : naturalWidth;
+        const rotatedH = isQuarterTurn ? naturalWidth : naturalHeight;
+        const fitScale = rotatedW > maxBoxWidth ? maxBoxWidth / rotatedW : 1;
+        const boxW = Math.round(rotatedW * fitScale);
+        const boxH = Math.round(rotatedH * fitScale);
+
+        return (
+            <div
+                ref={containerRef}
+                className={`relative rounded-xl overflow-hidden border shadow-sm shrink-0 flex items-center justify-center ${
+                    horizontal ? 'snap-center' : ''
+                }`}
+                style={{
+                    borderColor: 'var(--border)',
+                    backgroundColor: 'var(--surface-elevated)',
+                    width: boxW,
+                    height: boxH,
+                }}
+            >
+                {shouldRender ? (
+                    <div
+                        style={
+                            rotation === 0
+                                ? { width: naturalWidth, height: naturalHeight }
+                                : {
+                                      position: 'absolute',
+                                      left: '50%',
+                                      top: '50%',
+                                      width: naturalWidth,
+                                      height: naturalHeight,
+                                      transform: `translate(-50%, -50%) rotate(${rotation}deg) scale(${fitScale})`,
+                                      transformOrigin: 'center center',
+                                  }
+                        }
+                    >
+                        <Page
+                            pageNumber={pageNumber}
+                            width={naturalWidth}
+                            renderTextLayer={false}
+                            renderAnnotationLayer={false}
+                            loading=""
+                            onLoadSuccess={(page) => {
+                                const vp = page.getViewport({ scale: 1 });
+                                if (vp.width > 0 && vp.height > 0) {
+                                    setAspectRatio(vp.height / vp.width);
+                                }
+                            }}
+                        />
+                    </div>
+                ) : (
+                    <div
+                        className="w-full h-full flex items-center justify-center text-xs"
+                        style={{ color: 'var(--text-muted)' }}
+                    >
+                        {pageNumber} / {numPages}
+                    </div>
+                )}
+
+                {!singlePage && (
+                    <div className="absolute top-2 right-2 bg-black/75 text-white text-[11px] font-bold px-2 py-0.5 rounded-full pointer-events-none">
+                        {pageNumber} / {numPages}
+                    </div>
+                )}
+                {rotation !== 0 && (
+                    <div
+                        className="absolute top-2 left-2 text-[11px] font-bold px-2 py-0.5 rounded-full pointer-events-none"
+                        style={{
+                            backgroundColor: 'var(--accent)',
+                            color: 'var(--accent-on)',
+                        }}
+                    >
+                        +{rotation}°
+                    </div>
+                )}
+            </div>
+        );
+    }
+);
+
 export const PdfPreview: React.FC<PdfPreviewProps> = memo(
     ({
         url,
@@ -53,7 +182,12 @@ export const PdfPreview: React.FC<PdfPreviewProps> = memo(
 
         const pagesToRender = singlePage ? (numPages > 0 ? 1 : 0) : numPages;
         const horizontalPageWidth = Math.min(340, Math.max(220, containerWidth - 36));
-        const isQuarterTurn = rotation === 90 || rotation === 270;
+        const baseWidth = horizontal
+            ? horizontalPageWidth
+            : singlePage
+              ? Math.min(420, containerWidth)
+              : containerWidth;
+        const maxBoxWidth = horizontal ? horizontalPageWidth : containerWidth;
 
         if (isLocked) {
             return (
@@ -70,7 +204,7 @@ export const PdfPreview: React.FC<PdfPreviewProps> = memo(
         return (
             <div className="w-full">
                 <Document
-                    key={`${url}_${password || ''}`}
+                    key={docKey}
                     file={url}
                     onLoadSuccess={({ numPages: count }) => {
                         setNumPages(count);
@@ -107,50 +241,17 @@ export const PdfPreview: React.FC<PdfPreviewProps> = memo(
                     }
                 >
                     {Array.from({ length: pagesToRender }, (_, idx) => (
-                        <div
-                            key={`p_${idx + 1}_${rotation}`}
-                            className={`relative rounded-xl overflow-hidden border shadow-sm shrink-0 ${
-                                horizontal ? 'snap-center flex items-center justify-center' : ''
-                            }`}
-                            style={{
-                                borderColor: 'var(--border)',
-                                backgroundColor: 'var(--surface-elevated)',
-                                minHeight: horizontal ? 260 : undefined,
-                            }}
-                        >
-                            <Page
-                                pageNumber={idx + 1}
-                                width={
-                                    horizontal
-                                        ? isQuarterTurn
-                                            ? Math.round(horizontalPageWidth * 0.82)
-                                            : horizontalPageWidth
-                                        : singlePage
-                                          ? Math.min(420, containerWidth)
-                                          : containerWidth
-                                }
-                                rotate={rotation || undefined}
-                                renderTextLayer={false}
-                                renderAnnotationLayer={false}
-                                loading=""
-                            />
-                            {!singlePage && (
-                                <div className="absolute top-2 right-2 bg-black/75 text-white text-[11px] font-bold px-2 py-0.5 rounded-full">
-                                    {idx + 1} / {numPages}
-                                </div>
-                            )}
-                            {rotation !== 0 && (
-                                <div
-                                    className="absolute top-2 left-2 text-[11px] font-bold px-2 py-0.5 rounded-full"
-                                    style={{
-                                        backgroundColor: 'var(--accent)',
-                                        color: 'var(--accent-on)',
-                                    }}
-                                >
-                                    +{rotation}°
-                                </div>
-                            )}
-                        </div>
+                        <LazyPageCard
+                            key={`p_${idx + 1}`}
+                            pageNumber={idx + 1}
+                            numPages={numPages}
+                            baseWidth={baseWidth}
+                            maxBoxWidth={maxBoxWidth}
+                            rotation={rotation}
+                            horizontal={horizontal}
+                            singlePage={singlePage}
+                            eager={idx < 3}
+                        />
                     ))}
                 </Document>
             </div>

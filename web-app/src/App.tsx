@@ -3,6 +3,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useDropzone } from 'react-dropzone';
 import { pdfjs } from 'react-pdf';
 import { darkTheme, lightTheme } from '../../shared/tokens';
+import { createZipArchive } from '../../shared/zipUtils';
 import { AppHeader } from './components/AppHeader';
 import { Icons } from './components/Icons';
 import { PdfPreview } from './components/PdfPreview';
@@ -215,9 +216,7 @@ export default function App() {
             if (modalOpenRef.current === 'page') {
                 modalOpenRef.current = null;
                 setPreviewModalPage(null);
-        setPreviewModalFile(null);
-        setBatchPreviewFile(null);
-        setMergeMeta({});
+                setPreviewModalFile(null);
                 return;
             }
             if (modalOpenRef.current === 'image') {
@@ -283,7 +282,17 @@ export default function App() {
         loading: boolean;
     }
     const [mergeMeta, setMergeMeta] = useState<Record<string, WebMergeFileMeta>>({});
-    const getFileKey = (f: File) => `${f.name}_${f.size}_${f.lastModified}`;
+    const fileIdMapRef = useRef<WeakMap<File, string>>(new WeakMap());
+    const fileIdCounterRef = useRef<number>(0);
+    const getFileKey = useCallback((f: File) => {
+        let id = fileIdMapRef.current.get(f);
+        if (!id) {
+            fileIdCounterRef.current += 1;
+            id = `file_${fileIdCounterRef.current}`;
+            fileIdMapRef.current.set(f, id);
+        }
+        return id;
+    }, []);
 
     // Processing & error feedback
     const [isProcessing, setIsProcessing] = useState<boolean>(false);
@@ -294,6 +303,33 @@ export default function App() {
     const [singleResult, setSingleResult] = useState<SingleResultState | null>(null);
     const [batchResults, setBatchResults] = useState<BatchResultItem[]>([]);
     const [imageResult, setImageResult] = useState<ImageResultState | null>(null);
+
+    useEffect(() => {
+        const url = singleResult?.url;
+        return () => {
+            if (url && url.startsWith('blob:')) {
+                URL.revokeObjectURL(url);
+            }
+        };
+    }, [singleResult]);
+
+    useEffect(() => {
+        const urls = batchResults
+            .map((r) => r.url)
+            .filter((u): u is string => Boolean(u && u.startsWith('blob:')));
+        return () => {
+            urls.forEach((u) => URL.revokeObjectURL(u));
+        };
+    }, [batchResults]);
+
+    useEffect(() => {
+        const urls = (imageResult?.images || [])
+            .map((im) => im.url)
+            .filter((u): u is string => Boolean(u && u.startsWith('blob:')));
+        return () => {
+            urls.forEach((u) => URL.revokeObjectURL(u));
+        };
+    }, [imageResult]);
     const [imageModalIdx, setImageModalIdx] = useState<number | null>(null);
     const [imageZoom, setImageZoom] = useState<number>(1);
 
@@ -481,7 +517,13 @@ export default function App() {
             setTotalPages(total);
         } catch (err) {
             console.warn('Thumbnail load error:', err);
-            setErrorMsg(t.failedLoadPdf);
+            const msg = ((err as Error)?.message || '').toLowerCase();
+            const name = ((err as { name?: string })?.name || '').toLowerCase();
+            if (name.includes('password') || msg.includes('password') || msg.includes('encrypt')) {
+                setErrorMsg('This PDF is password-protected. Unlock it first.');
+            } else {
+                setErrorMsg(t.failedLoadPdf);
+            }
         } finally {
             setIsLoadingPages(false);
         }
@@ -539,11 +581,16 @@ export default function App() {
             );
         } catch (err) {
             console.warn('Merge thumbnail error:', err);
+            const msg = ((err as Error)?.message || '').toLowerCase();
+            const name = ((err as { name?: string })?.name || '').toLowerCase();
+            if (name.includes('password') || msg.includes('password') || msg.includes('encrypt')) {
+                setErrorMsg('This PDF is password-protected. Unlock it first.');
+            }
             setMergeMeta((prev) =>
                 prev[key] ? { ...prev, [key]: { ...prev[key], loading: false } } : prev
             );
         }
-    }, []);
+    }, [getFileKey]);
 
 
     const handleFilesChosen = useCallback(
@@ -552,14 +599,17 @@ export default function App() {
             setErrorMsg(null);
 
             if (activeTool === 'merge') {
+                const uniqueIncoming = incoming.map(
+                    (f) => new File([f], f.name, { type: f.type || 'application/pdf', lastModified: f.lastModified })
+                );
                 setSelectedFiles((prev) => {
-                    const combined = [...prev, ...incoming];
+                    const combined = [...prev, ...uniqueIncoming];
                     if (prev.length === 0) {
                         setOutputFilename(computeDefaultFilename('merge', 'merged.pdf'));
                     }
                     return combined;
                 });
-                incoming.forEach((f) => loadMergeFilePages(f));
+                uniqueIncoming.forEach((f) => loadMergeFilePages(f));
             } else if (activeTool === 'darkmode') {
                 setSelectedFiles((prev) => {
                     const combined = prev.length > 0 ? [...prev, ...incoming] : incoming;
@@ -659,6 +709,16 @@ export default function App() {
 
     const removeFile = (index: number) => {
         setSelectedFiles((prev) => {
+            const removed = prev[index];
+            if (removed) {
+                const key = getFileKey(removed);
+                setMergeMeta((m) => {
+                    if (!(key in m)) return m;
+                    const copy = { ...m };
+                    delete copy[key];
+                    return copy;
+                });
+            }
             const next = prev.filter((_, idx) => idx !== index);
             if (next.length === 0) setOutputFilename('');
             return next;
@@ -1334,7 +1394,7 @@ export default function App() {
 
                                     {selectedFiles.map((file, idx) => (
                                         <div
-                                            key={`${file.name}-${idx}`}
+                                            key={getFileKey(file)}
                                             className="rounded-2xl border p-3 flex flex-col gap-3"
                                             style={{
                                                 backgroundColor: 'var(--surface)',
@@ -2615,10 +2675,27 @@ export default function App() {
                 <main className="max-w-3xl w-full mx-auto px-4 pt-5 flex-1 flex flex-col gap-4">
                     <button
                         type="button"
-                        onClick={() => {
-                            imageResult.images.forEach((im) =>
-                                download(im.blob, im.filename, im.mimeType)
+                        onClick={async () => {
+                            if (imageResult.images.length === 1) {
+                                const only = imageResult.images[0];
+                                download(only.blob, only.filename, only.mimeType);
+                                return;
+                            }
+                            const entries = await Promise.all(
+                                imageResult.images.map(async (im) => ({
+                                    filename: im.filename,
+                                    data: new Uint8Array(await im.blob.arrayBuffer()),
+                                }))
                             );
+                            const zipBytes = createZipArchive(entries);
+                            const zipBlob = new Blob([new Uint8Array(zipBytes)], {
+                                type: 'application/zip',
+                            });
+                            const base = (imageResult.images[0]?.filename || 'images').replace(
+                                /_p\d+\.[^.]+$/i,
+                                ''
+                            );
+                            download(zipBlob, `${base}_images.zip`, 'application/zip');
                         }}
                         className="w-full h-12 rounded-xl font-bold text-sm flex items-center justify-center gap-2"
                         style={{
@@ -2738,17 +2815,29 @@ export default function App() {
                             </button>
                         </div>
 
-                        <div className="flex-1 overflow-auto flex items-center justify-center p-4">
-                            <img
-                                src={activeModalImg.url}
-                                alt={activeModalImg.filename}
-                                style={{
-                                    transform: `scale(${imageZoom})`,
-                                    transformOrigin: 'center center',
-                                    transition: 'transform 150ms ease',
-                                }}
-                                className="max-w-full max-h-full object-contain"
-                            />
+                        <div className="flex-1 overflow-auto p-4">
+                            <div className="min-w-full min-h-full flex items-center justify-center">
+                                <img
+                                    src={activeModalImg.url}
+                                    alt={activeModalImg.filename}
+                                    style={
+                                        imageZoom <= 1
+                                            ? {
+                                                  maxWidth: `${Math.round(imageZoom * 100)}%`,
+                                                  maxHeight: `${Math.round(imageZoom * 100)}%`,
+                                                  objectFit: 'contain',
+                                                  transition: 'all 150ms ease',
+                                              }
+                                            : {
+                                                  width: `${Math.round(imageZoom * 100)}%`,
+                                                  maxWidth: 'none',
+                                                  maxHeight: 'none',
+                                                  height: 'auto',
+                                                  transition: 'width 150ms ease',
+                                              }
+                                    }
+                                />
+                            </div>
                         </div>
 
                         <div className="flex items-center justify-between gap-2 px-4 py-3 border-t border-white/10">

@@ -231,11 +231,13 @@ class PdfPageRendererModule(reactContext: ReactApplicationContext) :
     var ownedBitmap: Bitmap? = null
     try {
       currentPage = pdfRenderer.openPage(page)
+      val pageWidthPt = currentPage.width
+      val pageHeightPt = currentPage.height
       val clampedDpi = dpi.coerceIn(72, 600)
       val scale = clampedDpi / 72.0
 
-      var targetWidth = max(1, (currentPage.width * scale).roundToInt())
-      var targetHeight = max(1, (currentPage.height * scale).roundToInt())
+      var targetWidth = max(1, (pageWidthPt * scale).roundToInt())
+      var targetHeight = max(1, (pageHeightPt * scale).roundToInt())
 
       val longestSide = max(targetWidth, targetHeight)
       if (longestSide > MAX_DIMENSION_PX) {
@@ -314,6 +316,8 @@ class PdfPageRendererModule(reactContext: ReactApplicationContext) :
         putString("uri", Uri.fromFile(outputFile).toString())
         putInt("width", targetWidth)
         putInt("height", targetHeight)
+        putInt("pageWidth", pageWidthPt)
+        putInt("pageHeight", pageHeightPt)
       }
     } finally {
       try { ownedBitmap?.recycle() } catch (_: Exception) {}

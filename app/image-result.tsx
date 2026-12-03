@@ -2,17 +2,17 @@ import { Ionicons } from '@expo/vector-icons';
 import * as FileSystem from 'expo-file-system/legacy';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import * as Sharing from 'expo-sharing';
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
     ActivityIndicator,
     Alert,
     Dimensions,
+    FlatList,
     Image,
     Modal,
     Platform,
     Pressable,
-    ScrollView,
     StyleSheet,
     Text,
     View,
@@ -24,7 +24,10 @@ import { useAndroidBackHandler } from '../hooks/useAndroidBackHandler';
 import ZoomableImage from '../components/ZoomableImage';
 import { useAppTheme } from '../theme/ThemeContext';
 import { iconSize, radius, spacing } from '../theme/tokens';
+import { uint8ArrayToBinaryString } from '../shared/pdfCore';
+import { createZipArchive } from '../shared/zipUtils';
 import type { GeneratedImageItem, ImageExportFormat } from '../utils/pdfUtils';
+import { readImageManifest } from '../utils/settingsStorage';
 
 const { StorageAccessFramework } = FileSystem;
 const SCREEN_WIDTH = Dimensions.get('window').width;
@@ -37,6 +40,7 @@ export default function ImageResultScreen() {
     const { theme } = useAppTheme();
 
     const params = useLocalSearchParams<{
+        manifestUri?: string;
         images?: string;
         format?: string;
         quality?: string;
@@ -45,13 +49,25 @@ export default function ImageResultScreen() {
 
     const openedFromHistory = params.fromHistory === 'true';
 
-    const images: GeneratedImageItem[] = useMemo(() => {
+    const [images, setImages] = useState<GeneratedImageItem[]>(() => {
         try {
             return params.images ? JSON.parse(params.images) : [];
         } catch {
             return [];
         }
-    }, [params.images]);
+    });
+
+    useEffect(() => {
+        let active = true;
+        if (params.manifestUri) {
+            readImageManifest(params.manifestUri).then((loaded) => {
+                if (active) setImages(loaded);
+            });
+        }
+        return () => {
+            active = false;
+        };
+    }, [params.manifestUri]);
 
     const format = (params.format as ImageExportFormat) || 'jpeg';
     const quality = params.quality ? parseInt(params.quality, 10) : 85;
@@ -180,13 +196,39 @@ export default function ImageResultScreen() {
                 Alert.alert(t('error'), t('sharingNotAvailable'));
                 return;
             }
+            if (images.length === 1) {
+                await handleShareSingle(images[0]);
+                return;
+            }
+
+            setIsSaving(true);
+            const entries: { filename: string; data: Uint8Array }[] = [];
             for (const item of images) {
-                await Sharing.shareAsync(item.uri, {
-                    mimeType: item.mimeType,
-                    dialogTitle: `${t('shareTitle')} ${item.filename}`,
+                const b64 = await FileSystem.readAsStringAsync(item.uri, { encoding: 'base64' });
+                const bin = atob(b64);
+                const bytes = new Uint8Array(bin.length);
+                for (let k = 0; k < bin.length; k++) {
+                    bytes[k] = bin.charCodeAt(k);
+                }
+                entries.push({ filename: item.filename, data: bytes });
+            }
+            const zipBytes = createZipArchive(entries);
+            const zipBase64 = btoa(uint8ArrayToBinaryString(zipBytes));
+            const base = (images[0]?.filename || 'images').replace(/_p\d+\.[^.]+$/i, '');
+            const zipUri = `${FileSystem.cacheDirectory}${base}_images_${Date.now()}.zip`;
+            await FileSystem.writeAsStringAsync(zipUri, zipBase64, { encoding: 'base64' });
+            setIsSaving(false);
+
+            try {
+                await Sharing.shareAsync(zipUri, {
+                    mimeType: 'application/zip',
+                    dialogTitle: `${t('shareTitle')} ${base}_images.zip`,
                 });
+            } finally {
+                FileSystem.deleteAsync(zipUri, { idempotent: true }).catch(() => {});
             }
         } catch (error) {
+            setIsSaving(false);
             console.error('Share all images error:', error);
             Alert.alert(t('error'), t('failedToShare'));
         }
@@ -220,14 +262,19 @@ export default function ImageResultScreen() {
                 }
             />
 
-            <ScrollView
+            <FlatList
+                data={images}
+                numColumns={2}
+                keyExtractor={(item, idx) => `${item.pageNumber}-${idx}`}
                 contentContainerStyle={styles.gridContent}
+                columnWrapperStyle={styles.gridRow}
                 showsVerticalScrollIndicator={false}
-            >
-                <View style={styles.grid}>
-                    {images.map((item, idx) => (
+                initialNumToRender={8}
+                maxToRenderPerBatch={6}
+                windowSize={5}
+                removeClippedSubviews={Platform.OS === 'android'}
+                renderItem={({ item, index: idx }) => (
                         <View
-                            key={`${item.pageNumber}-${idx}`}
                             style={[
                                 styles.card,
                                 {
@@ -316,9 +363,8 @@ export default function ImageResultScreen() {
                                 </View>
                             </View>
                         </View>
-                    ))}
-                </View>
-            </ScrollView>
+                )}
+            />
 
             <View
                 style={[
@@ -532,10 +578,9 @@ const styles = StyleSheet.create({
         padding: spacing.lg,
         paddingBottom: spacing.xl,
     },
-    grid: {
-        flexDirection: 'row',
-        flexWrap: 'wrap',
-        gap: spacing.md,
+    gridRow: {
+        justifyContent: 'space-between',
+        marginBottom: spacing.md,
     },
     card: {
         width: CARD_WIDTH,

@@ -39,6 +39,28 @@ export interface ImageExportResult {
 }
 
 const MAX_FILE_SIZE = 50 * 1024 * 1024;
+const MAX_CANVAS_DIM = 4096;
+const MAX_CANVAS_AREA = 16_000_000;
+
+const isEncryptedPdfError = (error: unknown): boolean => {
+    const err = error as { name?: string; message?: string } | null;
+    const name = (err?.name || '').toLowerCase();
+    const msg = (err?.message || '').toLowerCase();
+    return name.includes('password') || msg.includes('encrypt') || msg.includes('password');
+};
+
+const clampScaleForCanvas = (baseWidth: number, baseHeight: number, requestedScale: number): number => {
+    let scale = requestedScale;
+    const maxDim = Math.max(baseWidth * scale, baseHeight * scale);
+    if (maxDim > MAX_CANVAS_DIM) {
+        scale *= MAX_CANVAS_DIM / maxDim;
+    }
+    const area = baseWidth * scale * (baseHeight * scale);
+    if (area > MAX_CANVAS_AREA) {
+        scale *= Math.sqrt(MAX_CANVAS_AREA / area);
+    }
+    return Math.max(0.1, scale);
+};
 
 const toPdfResult = (bytes: Uint8Array, outputFilename: string): PdfOperationResult => {
     const blob = new Blob([new Uint8Array(bytes)], { type: 'application/pdf' });
@@ -64,14 +86,13 @@ export async function invertPdfSmartWeb(
         const savedBytes = await invertPdfBytes(arrayBuffer, invertImages, onProgress);
         return toPdfResult(savedBytes, outputFilename);
     } catch (error) {
-        const msg = (error as Error).message || '';
-        if (msg.toLowerCase().includes('encrypt')) {
+        if (isEncryptedPdfError(error)) {
             return {
                 success: false,
                 error: 'This PDF is password-protected. Unlock it first.',
             };
         }
-        return { success: false, error: msg || 'Conversion failed.' };
+        return { success: false, error: (error as Error).message || 'Conversion failed.' };
     }
 }
 
@@ -81,14 +102,18 @@ export async function rasterizeAndInvertPdfWeb(
     onProgress?: ProgressCallback,
     dpi: number = 150
 ): Promise<PdfOperationResult> {
+    let pdf: any = null;
     try {
+        if (file.size > MAX_FILE_SIZE) {
+            return { success: false, error: 'File exceeds 50MB browser memory limit.' };
+        }
         const arrayBuffer = await file.arrayBuffer();
         const loadingTask = pdfjs.getDocument({ data: new Uint8Array(arrayBuffer) });
-        const pdf = await loadingTask.promise;
+        pdf = await loadingTask.promise;
         const total = pdf.numPages;
 
         const outDoc = await PDFDocument.create();
-        const scale = dpi / 72;
+        const requestedScale = dpi / 72;
 
         const canvas = document.createElement('canvas');
         const ctx = canvas.getContext('2d', { willReadFrequently: true });
@@ -98,7 +123,12 @@ export async function rasterizeAndInvertPdfWeb(
             onProgress?.(pageNum, total);
             const page = await pdf.getPage(pageNum);
             const baseViewport = page.getViewport({ scale: 1 });
-            const viewport = page.getViewport({ scale });
+            const safeScale = clampScaleForCanvas(
+                baseViewport.width,
+                baseViewport.height,
+                requestedScale
+            );
+            const viewport = page.getViewport({ scale: safeScale });
 
             canvas.width = Math.max(1, Math.round(viewport.width));
             canvas.height = Math.max(1, Math.round(viewport.height));
@@ -136,11 +166,20 @@ export async function rasterizeAndInvertPdfWeb(
             page.cleanup();
         }
 
-        await pdf.destroy();
         const savedBytes = await outDoc.save({ useObjectStreams: false });
         return toPdfResult(savedBytes, outputFilename);
     } catch (error) {
+        if (isEncryptedPdfError(error)) {
+            return {
+                success: false,
+                error: 'This PDF is password-protected. Unlock it first.',
+            };
+        }
         return { success: false, error: (error as Error).message || 'Rasterization failed.' };
+    } finally {
+        if (pdf) {
+            await pdf.destroy().catch(() => {});
+        }
     }
 }
 
@@ -149,60 +188,72 @@ export async function renderPdfThumbnailsWeb(
     onPageThumb: (pageIndex: number, dataUrl: string, totalPages: number) => void,
     maxPages: number = 60
 ): Promise<number> {
-    const arrayBuffer = await file.arrayBuffer();
-    const loadingTask = pdfjs.getDocument({ data: new Uint8Array(arrayBuffer) });
-    const pdf = await loadingTask.promise;
-    const total = pdf.numPages;
-    const limit = Math.min(total, maxPages);
+    let pdf: any = null;
+    try {
+        const arrayBuffer = await file.arrayBuffer();
+        const loadingTask = pdfjs.getDocument({ data: new Uint8Array(arrayBuffer) });
+        pdf = await loadingTask.promise;
+        const total = pdf.numPages;
+        const limit = Math.min(total, maxPages);
 
-    const canvas = document.createElement('canvas');
-    const ctx = canvas.getContext('2d');
+        const canvas = document.createElement('canvas');
+        const ctx = canvas.getContext('2d');
 
-    if (ctx) {
-        for (let pageNum = 1; pageNum <= limit; pageNum++) {
-            const page = await pdf.getPage(pageNum);
-            const baseViewport = page.getViewport({ scale: 1 });
-            const scale = 220 / baseViewport.width;
-            const viewport = page.getViewport({ scale });
+        if (ctx) {
+            for (let pageNum = 1; pageNum <= limit; pageNum++) {
+                const page = await pdf.getPage(pageNum);
+                const baseViewport = page.getViewport({ scale: 1 });
+                const scale = 220 / Math.max(1, baseViewport.width);
+                const viewport = page.getViewport({ scale });
 
-            canvas.width = Math.max(1, Math.round(viewport.width));
-            canvas.height = Math.max(1, Math.round(viewport.height));
-            ctx.fillStyle = '#FFFFFF';
-            ctx.fillRect(0, 0, canvas.width, canvas.height);
+                canvas.width = Math.max(1, Math.round(viewport.width));
+                canvas.height = Math.max(1, Math.round(viewport.height));
+                ctx.fillStyle = '#FFFFFF';
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-            await page.render({ canvasContext: ctx, viewport, canvas } as any).promise;
-            const dataUrl = canvas.toDataURL('image/jpeg', 0.72);
-            onPageThumb(pageNum - 1, dataUrl, total);
-            page.cleanup();
+                await page.render({ canvasContext: ctx, viewport, canvas } as any).promise;
+                const dataUrl = canvas.toDataURL('image/jpeg', 0.72);
+                onPageThumb(pageNum - 1, dataUrl, total);
+                page.cleanup();
+            }
+        }
+
+        return total;
+    } finally {
+        if (pdf) {
+            await pdf.destroy().catch(() => {});
         }
     }
-
-    await pdf.destroy();
-    return total;
 }
 
 export async function renderSinglePagePreviewWeb(file: File, pageNum: number): Promise<string> {
-    const arrayBuffer = await file.arrayBuffer();
-    const loadingTask = pdfjs.getDocument({ data: new Uint8Array(arrayBuffer) });
-    const pdf = await loadingTask.promise;
-    const page = await pdf.getPage(pageNum);
-    const baseViewport = page.getViewport({ scale: 1 });
-    const scale = Math.min(2.0, 1100 / baseViewport.width);
-    const viewport = page.getViewport({ scale });
+    let pdf: any = null;
+    try {
+        const arrayBuffer = await file.arrayBuffer();
+        const loadingTask = pdfjs.getDocument({ data: new Uint8Array(arrayBuffer) });
+        pdf = await loadingTask.promise;
+        const page = await pdf.getPage(pageNum);
+        const baseViewport = page.getViewport({ scale: 1 });
+        const scale = Math.min(2.0, 1100 / Math.max(1, baseViewport.width));
+        const viewport = page.getViewport({ scale });
 
-    const canvas = document.createElement('canvas');
-    const ctx = canvas.getContext('2d');
-    if (!ctx) throw new Error('Canvas unavailable');
-    canvas.width = Math.max(1, Math.round(viewport.width));
-    canvas.height = Math.max(1, Math.round(viewport.height));
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
+        const canvas = document.createElement('canvas');
+        const ctx = canvas.getContext('2d');
+        if (!ctx) throw new Error('Canvas unavailable');
+        canvas.width = Math.max(1, Math.round(viewport.width));
+        canvas.height = Math.max(1, Math.round(viewport.height));
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-    await page.render({ canvasContext: ctx, viewport, canvas } as any).promise;
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.9);
-    page.cleanup();
-    await pdf.destroy();
-    return dataUrl;
+        await page.render({ canvasContext: ctx, viewport, canvas } as any).promise;
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.9);
+        page.cleanup();
+        return dataUrl;
+    } finally {
+        if (pdf) {
+            await pdf.destroy().catch(() => {});
+        }
+    }
 }
 
 export async function convertPdfToImagesWeb(
@@ -214,15 +265,19 @@ export async function convertPdfToImagesWeb(
     dpi: ImageExportDpi,
     onProgress?: ProgressCallback
 ): Promise<ImageExportResult> {
+    let pdf: any = null;
+    const images: GeneratedWebImageItem[] = [];
     try {
+        if (file.size > MAX_FILE_SIZE) {
+            return { success: false, error: 'File exceeds 50MB browser memory limit.' };
+        }
         const arrayBuffer = await file.arrayBuffer();
         const loadingTask = pdfjs.getDocument({ data: new Uint8Array(arrayBuffer) });
-        const pdf = await loadingTask.promise;
+        pdf = await loadingTask.promise;
 
-        const scale = dpi / 72;
-        const mimeType =
+        const requestedScale = dpi / 72;
+        const requestedMime =
             format === 'png' ? 'image/png' : format === 'webp' ? 'image/webp' : 'image/jpeg';
-        const ext = format === 'jpeg' ? 'jpg' : format;
         const cleanPrefix = (outputPrefix || 'page').replace(/\.(pdf|jpe?g|png|webp)$/i, '');
         const normalizedQuality = Math.max(0.1, Math.min(1.0, quality / 100));
 
@@ -230,14 +285,18 @@ export async function convertPdfToImagesWeb(
         const ctx = canvas.getContext('2d');
         if (!ctx) throw new Error('Canvas 2D context unavailable');
 
-        const images: GeneratedWebImageItem[] = [];
-
         for (let idx = 0; idx < pages.length; idx++) {
             const pageNum = pages[idx];
             onProgress?.(idx + 1, pages.length);
 
             const page = await pdf.getPage(pageNum);
-            const viewport = page.getViewport({ scale });
+            const baseViewport = page.getViewport({ scale: 1 });
+            const safeScale = clampScaleForCanvas(
+                baseViewport.width,
+                baseViewport.height,
+                requestedScale
+            );
+            const viewport = page.getViewport({ scale: safeScale });
 
             canvas.width = Math.max(1, Math.round(viewport.width));
             canvas.height = Math.max(1, Math.round(viewport.height));
@@ -249,17 +308,25 @@ export async function convertPdfToImagesWeb(
             const blob = await new Promise<Blob>((resolve, reject) => {
                 canvas.toBlob(
                     (b) => (b ? resolve(b) : reject(new Error('Image export failed'))),
-                    mimeType,
+                    requestedMime,
                     format === 'png' ? undefined : normalizedQuality
                 );
             });
 
+            const actualMime = blob.type || requestedMime;
+            const actualExt =
+                actualMime === 'image/png'
+                    ? 'png'
+                    : actualMime === 'image/webp'
+                      ? 'webp'
+                      : 'jpg';
+
             images.push({
-                filename: `${cleanPrefix}_p${pageNum}.${ext}`,
+                filename: `${cleanPrefix}_p${pageNum}.${actualExt}`,
                 pageNumber: pageNum,
                 width: canvas.width,
                 height: canvas.height,
-                mimeType,
+                mimeType: actualMime,
                 blob,
                 url: URL.createObjectURL(blob),
             });
@@ -267,10 +334,26 @@ export async function convertPdfToImagesWeb(
             page.cleanup();
         }
 
-        await pdf.destroy();
         return { success: true, images };
     } catch (error) {
+        images.forEach((img) => {
+            try {
+                URL.revokeObjectURL(img.url);
+            } catch {
+                // ignore
+            }
+        });
+        if (isEncryptedPdfError(error)) {
+            return {
+                success: false,
+                error: 'This PDF is password-protected. Unlock it first.',
+            };
+        }
         return { success: false, error: (error as Error).message || 'Image conversion failed.' };
+    } finally {
+        if (pdf) {
+            await pdf.destroy().catch(() => {});
+        }
     }
 }
 
@@ -285,6 +368,12 @@ export async function mergePdfsWeb(
         const saved = await mergePdfBytes(buffers, onProgress, perFilePages);
         return toPdfResult(saved, outputFilename);
     } catch (error) {
+        if (isEncryptedPdfError(error)) {
+            return {
+                success: false,
+                error: 'This PDF is password-protected. Unlock it first.',
+            };
+        }
         return { success: false, error: (error as Error).message || 'Merge failed.' };
     }
 }
@@ -298,6 +387,12 @@ export async function splitPdfWeb(
         const saved = await splitPdfBytes(await file.arrayBuffer(), selectedPages);
         return toPdfResult(saved, outputFilename);
     } catch (error) {
+        if (isEncryptedPdfError(error)) {
+            return {
+                success: false,
+                error: 'This PDF is password-protected. Unlock it first.',
+            };
+        }
         return { success: false, error: (error as Error).message || 'Page extraction failed.' };
     }
 }
@@ -311,6 +406,12 @@ export async function rotatePdfWeb(
         const saved = await rotatePdfBytes(await file.arrayBuffer(), angle);
         return toPdfResult(saved, outputFilename);
     } catch (error) {
+        if (isEncryptedPdfError(error)) {
+            return {
+                success: false,
+                error: 'This PDF is password-protected. Unlock it first.',
+            };
+        }
         return { success: false, error: (error as Error).message || 'Rotation failed.' };
     }
 }
