@@ -12,6 +12,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AppHeader } from '../components/ui/AppHeader';
+import { useAndroidBackHandler } from '../hooks/useAndroidBackHandler';
 import { useAppTheme } from '../theme/ThemeContext';
 import { iconSize, radius, spacing, TOOL_DEFINITIONS } from '../theme/tokens';
 import { previewHistoryItem, shareHistoryItem } from '../utils/historyActions';
@@ -24,6 +25,21 @@ export default function HistoryScreen() {
     const { theme } = useAppTheme();
 
     const [history, setHistory] = useState<HistoryItem[]>([]);
+
+    const handleBack = useCallback(() => {
+        if (router.canGoBack()) {
+            router.back();
+        } else {
+            router.replace('/');
+        }
+    }, [router]);
+
+    useAndroidBackHandler(
+        useCallback(() => {
+            handleBack();
+            return true;
+        }, [handleBack])
+    );
 
     const loadHistory = useCallback(async () => {
         const data = await SettingsStorage.getHistory();
@@ -214,7 +230,8 @@ export default function HistoryScreen() {
                         ? t('historyCount', { count: history.length })
                         : undefined
                 }
-                onBack={() => router.back()}
+                onBack={handleBack}
+                backLabel={t('back')}
                 backAccessibilityLabel={t('back')}
                 rightSlot={
                     history.length > 0 ? (

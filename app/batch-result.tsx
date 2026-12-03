@@ -2,7 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import * as FileSystem from 'expo-file-system/legacy';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import * as Sharing from 'expo-sharing';
-import React, { useMemo } from 'react';
+import React, { useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
     Alert,
@@ -14,6 +14,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AppHeader } from '../components/ui/AppHeader';
+import { useAndroidBackHandler } from '../hooks/useAndroidBackHandler';
 import { useAppTheme } from '../theme/ThemeContext';
 import { iconSize, radius, spacing } from '../theme/tokens';
 
@@ -38,6 +39,21 @@ export default function BatchResultScreen() {
             return [];
         }
     }, [params.results]);
+
+    const handleBack = useCallback(() => {
+        if (router.canGoBack()) {
+            router.back();
+        } else {
+            router.replace('/');
+        }
+    }, [router]);
+
+    useAndroidBackHandler(
+        useCallback(() => {
+            handleBack();
+            return true;
+        }, [handleBack])
+    );
 
     const successCount = parseInt((params.successCount as string) || '0', 10);
     const failedCount = parseInt((params.failedCount as string) || '0', 10);
@@ -139,9 +155,10 @@ export default function BatchResultScreen() {
         <View style={[styles.container, { backgroundColor: theme.background }]}>
             <AppHeader
                 title={t('batchComplete')}
-                onBack={() => router.replace('/')}
-                backIcon="home-outline"
-                backAccessibilityLabel={t('home')}
+                onBack={handleBack}
+                backIcon="arrow-back"
+                backLabel={t('back')}
+                backAccessibilityLabel={t('back')}
             />
 
             {/* Bento Summary Stats */}

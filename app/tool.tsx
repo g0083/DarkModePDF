@@ -3,7 +3,7 @@ import * as DocumentPicker from 'expo-document-picker';
 import * as FileSystem from 'expo-file-system/legacy';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { PDFDocument } from 'pdf-lib';
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
     ActivityIndicator,
@@ -25,6 +25,7 @@ import PdfThumbnail from 'react-native-pdf-thumbnail';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AppHeader } from '../components/ui/AppHeader';
+import { useAndroidBackHandler } from '../hooks/useAndroidBackHandler';
 import { useAppTheme } from '../theme/ThemeContext';
 import {
     iconSize,
@@ -499,13 +500,36 @@ export default function ToolScreen() {
         }, 100);
     };
 
+    const handleBack = useCallback(() => {
+        if (previewModalPage !== null) {
+            setPreviewModalPage(null);
+            return;
+        }
+        if (isProcessing) {
+            return;
+        }
+        if (router.canGoBack()) {
+            router.back();
+        } else {
+            router.replace('/');
+        }
+    }, [previewModalPage, isProcessing, router]);
+
+    useAndroidBackHandler(
+        useCallback(() => {
+            handleBack();
+            return true;
+        }, [handleBack])
+    );
+
     const firstFile = selectedFiles[0];
 
     return (
         <View style={[styles.container, { backgroundColor: theme.background }]}>
             <AppHeader
                 title={t(tool.titleKey)}
-                onBack={() => router.back()}
+                onBack={handleBack}
+                backLabel={t('back')}
                 backAccessibilityLabel={t('back')}
                 rightSlot={
                     <View

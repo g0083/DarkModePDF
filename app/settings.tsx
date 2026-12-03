@@ -18,6 +18,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { LanguageSelector } from '../components/LanguageSelector';
 import { PrivacyPolicyModal } from '../components/PrivacyPolicyModal';
 import { AppHeader } from '../components/ui/AppHeader';
+import { useAndroidBackHandler } from '../hooks/useAndroidBackHandler';
 import { useAppTheme } from '../theme/ThemeContext';
 import { iconSize, radius, spacing } from '../theme/tokens';
 import {
@@ -56,6 +57,29 @@ export default function SettingsScreen() {
     const [showSecretInput, setShowSecretInput] = useState(false);
     const [secretCode, setSecretCode] = useState('');
     const [isAdFree, setIsAdFree] = useState(false);
+
+    const handleBack = useCallback(() => {
+        if (showLanguageModal) {
+            setShowLanguageModal(false);
+            return;
+        }
+        if (showPrivacyModal) {
+            setShowPrivacyModal(false);
+            return;
+        }
+        if (router.canGoBack()) {
+            router.back();
+        } else {
+            router.replace('/');
+        }
+    }, [router, showLanguageModal, showPrivacyModal]);
+
+    useAndroidBackHandler(
+        useCallback(() => {
+            handleBack();
+            return true;
+        }, [handleBack])
+    );
 
     const loadSettings = useCallback(async () => {
         const [mode, suf, adFree, history] = await Promise.all([
@@ -136,7 +160,8 @@ export default function SettingsScreen() {
         <View style={[styles.container, { backgroundColor: theme.background }]}>
             <AppHeader
                 title={t('settingsTitle')}
-                onBack={() => router.back()}
+                onBack={handleBack}
+                backLabel={t('back')}
                 backAccessibilityLabel={t('back')}
             />
 

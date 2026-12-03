@@ -2,7 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import * as FileSystem from 'expo-file-system/legacy';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import * as Sharing from 'expo-sharing';
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
     ActivityIndicator,
@@ -20,6 +20,7 @@ import {
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AppHeader } from '../components/ui/AppHeader';
+import { useAndroidBackHandler } from '../hooks/useAndroidBackHandler';
 import ZoomableImage from '../components/ZoomableImage';
 import { useAppTheme } from '../theme/ThemeContext';
 import { iconSize, radius, spacing } from '../theme/tokens';
@@ -61,13 +62,24 @@ export default function ImageResultScreen() {
     const formatBadgeText =
         format === 'png' ? 'PNG' : `${format.toUpperCase()} ${quality}%`;
 
-    const handleBack = () => {
-        if (openedFromHistory) {
+    const handleBack = useCallback(() => {
+        if (previewIndex !== null) {
+            setPreviewIndex(null);
+            return;
+        }
+        if (router.canGoBack()) {
             router.back();
         } else {
             router.replace('/');
         }
-    };
+    }, [previewIndex, router]);
+
+    useAndroidBackHandler(
+        useCallback(() => {
+            handleBack();
+            return true;
+        }, [handleBack])
+    );
 
     const handleShareSingle = async (item: GeneratedImageItem) => {
         try {
@@ -188,8 +200,9 @@ export default function ImageResultScreen() {
                 title={t('imageResultTitle')}
                 subtitle={t('imagesGeneratedCount', { count: images.length })}
                 onBack={handleBack}
-                backIcon={openedFromHistory ? 'arrow-back' : 'home-outline'}
-                backAccessibilityLabel={openedFromHistory ? t('back') : t('home')}
+                backIcon="arrow-back"
+                backLabel={t('back')}
+                backAccessibilityLabel={t('back')}
                 rightSlot={
                     <View
                         style={[

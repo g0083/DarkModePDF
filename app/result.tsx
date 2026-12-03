@@ -2,7 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import * as FileSystem from 'expo-file-system/legacy';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import * as Sharing from 'expo-sharing';
-import React from 'react';
+import React, { useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
     Alert,
@@ -16,6 +16,7 @@ import {
 import Pdf from 'react-native-pdf';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AppHeader } from '../components/ui/AppHeader';
+import { useAndroidBackHandler } from '../hooks/useAndroidBackHandler';
 import { useAppTheme } from '../theme/ThemeContext';
 import { iconSize, radius, spacing } from '../theme/tokens';
 
@@ -34,13 +35,20 @@ export default function ResultScreen() {
 
     const openedFromHistory = fromHistory === 'true';
 
-    const handleBack = () => {
-        if (openedFromHistory) {
+    const handleBack = useCallback(() => {
+        if (router.canGoBack()) {
             router.back();
         } else {
             router.replace('/');
         }
-    };
+    }, [router]);
+
+    useAndroidBackHandler(
+        useCallback(() => {
+            handleBack();
+            return true;
+        }, [handleBack])
+    );
 
     const handleShare = async () => {
         if (!uri) return;
@@ -91,9 +99,10 @@ export default function ResultScreen() {
             <View style={[styles.container, { backgroundColor: theme.background }]}>
                 <AppHeader
                     title={t('resultTitle')}
-                    onBack={() => router.replace('/')}
-                    backIcon="home-outline"
-                    backAccessibilityLabel={t('home')}
+                    onBack={handleBack}
+                    backIcon="arrow-back"
+                    backLabel={t('back')}
+                    backAccessibilityLabel={t('back')}
                 />
                 <View style={styles.errorContainer}>
                     <Text style={[styles.errorText, { color: theme.textSecondary }]}>
@@ -110,8 +119,9 @@ export default function ResultScreen() {
                 title={t('resultTitle')}
                 subtitle={filename}
                 onBack={handleBack}
-                backIcon={openedFromHistory ? 'arrow-back' : 'home-outline'}
-                backAccessibilityLabel={openedFromHistory ? t('back') : t('home')}
+                backIcon="arrow-back"
+                backLabel={t('back')}
+                backAccessibilityLabel={t('back')}
             />
 
             <View style={[styles.pdfWrapper, { backgroundColor: theme.surfaceElevated }]}>
