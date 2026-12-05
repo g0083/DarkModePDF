@@ -9,7 +9,7 @@ import {
 } from '../shared/pdfCore';
 
 import { manipulateAsync, SaveFormat } from 'expo-image-manipulator';
-import { NativeModules } from 'react-native';
+import { Image, NativeModules } from 'react-native';
 import PdfThumbnail from 'react-native-pdf-thumbnail';
 
 // Types for robust error handling
@@ -719,6 +719,8 @@ export const rotatePdf = async (
 
 export type ImageExportFormat = 'jpeg' | 'png' | 'webp';
 export type ImageExportDpi = 100 | 150 | 200 | 300;
+/** Maximum long-edge of a compressed image in px. 0 keeps the original size. */
+export type ImageMaxSize = 0 | 500 | 1000 | 2000;
 
 interface NativePdfPageRenderer {
     getPageCount?: (filePath: string) => Promise<number>;
@@ -751,6 +753,12 @@ export type GeneratedImageItem = {
     width: number;
     height: number;
     format: ImageExportFormat;
+    /** Original source name / label shown in result grids */
+    label?: string;
+    /** Byte size before compression (image compression only) */
+    originalSize?: number;
+    /** Byte size after compression (image compression only) */
+    size?: number;
 };
 
 export type PDFToImagesResult = {
@@ -767,6 +775,128 @@ const FORMAT_META: Record<
     jpeg: { ext: 'jpg', mimeType: 'image/jpeg', saveFormat: SaveFormat.JPEG },
     png: { ext: 'png', mimeType: 'image/png', saveFormat: SaveFormat.PNG },
     webp: { ext: 'webp', mimeType: 'image/webp', saveFormat: SaveFormat.WEBP },
+};
+
+
+
+// ==========================================
+// Image Compression
+// ==========================================
+
+const getLocalImageSize = (uri: string): Promise<{ width: number; height: number }> =>
+    new Promise((resolve, reject) => {
+        Image.getSize(
+            uri,
+            (width, height) => resolve({ width, height }),
+            (error) => reject(error)
+        );
+    });
+
+/**
+ * Compress local images by optionally scaling the long edge down and re-encoding
+ * with the chosen format / quality. Output shares the image-result pipeline used
+ * by PDF-to-Image so both tools look and behave identically.
+ */
+export const compressImages = async (
+    uris: string[],
+    format: ImageExportFormat,
+    quality: number,
+    maxSize: ImageMaxSize,
+    baseFilename: string,
+    onProgress?: ProgressCallback
+): Promise<PDFToImagesResult> => {
+    let outputDir: string | null = null;
+    try {
+        if (!uris || uris.length === 0) {
+            return { success: false, error: 'No images selected for compression.' };
+        }
+
+        const clampedQuality = Math.min(100, Math.max(10, Math.round(quality)));
+        let activeMeta = FORMAT_META[format] || FORMAT_META.jpeg;
+        const cleanBase =
+            baseFilename
+                .replace(/\.(pdf|jpe?g|png|webp)$/i, '')
+                .replace(/[/\\:*?"<>|\x00-\x1f]/g, '_')
+                .trim() || 'image';
+
+        outputDir = `${FileSystem.documentDirectory}compressed_images_${Date.now()}_${Math.random().toString(36).slice(2, 6)}/`;
+        await FileSystem.makeDirectoryAsync(outputDir, { intermediates: true });
+
+        const images: GeneratedImageItem[] = [];
+        for (let i = 0; i < uris.length; i++) {
+            if (onProgress) onProgress(i + 1, uris.length);
+            const uri = uris[i];
+
+            const sourceInfo = await FileSystem.getInfoAsync(uri);
+            const originalSize = sourceInfo.exists ? sourceInfo.size || 0 : 0;
+
+            let dimensions = { width: 0, height: 0 };
+            try {
+                dimensions = await getLocalImageSize(uri);
+            } catch {
+                // Some content URIs do not expose dimensions; keep the original size.
+            }
+            const longEdge = Math.max(dimensions.width, dimensions.height);
+            const resizeActions =
+                maxSize > 0 && longEdge > maxSize
+                    ? [{ resize: { width: Math.max(1, Math.round((dimensions.width * maxSize) / longEdge)) } }]
+                    : [];
+
+            let manipulated;
+            try {
+                manipulated = await manipulateAsync(uri, resizeActions, {
+                    format: activeMeta.saveFormat,
+                    compress: format === 'png' ? 1 : clampedQuality / 100,
+                });
+            } catch (error) {
+                // WebP encoding is not available on every OS version - fall back to JPEG.
+                if (format === 'webp') {
+                    activeMeta = FORMAT_META.jpeg;
+                    manipulated = await manipulateAsync(uri, resizeActions, {
+                        format: SaveFormat.JPEG,
+                        compress: clampedQuality / 100,
+                    });
+                } else {
+                    throw error;
+                }
+            }
+
+            const filename = `${cleanBase}_${i + 1}.${activeMeta.ext}`;
+            const finalUri = outputDir + filename;
+            await FileSystem.copyAsync({ from: manipulated.uri, to: finalUri });
+            if (manipulated.uri !== finalUri) {
+                FileSystem.deleteAsync(manipulated.uri, { idempotent: true }).catch(() => {});
+            }
+
+            const outputInfo = await FileSystem.getInfoAsync(finalUri);
+            images.push({
+                pageNumber: i + 1,
+                uri: finalUri,
+                filename,
+                mimeType: activeMeta.mimeType,
+                width: manipulated.width,
+                height: manipulated.height,
+                format: activeMeta.ext === 'jpg' ? 'jpeg' : format,
+                label: decodeURIComponent(uri.split('/').pop() || filename),
+                originalSize,
+                size: outputInfo.exists ? outputInfo.size || 0 : 0,
+            });
+
+            await yieldToUi();
+        }
+
+        return { success: true, images };
+    } catch (error) {
+        console.error('[ImageCompress] Failed:', error);
+        if (outputDir) {
+            FileSystem.deleteAsync(outputDir, { idempotent: true }).catch(() => {});
+        }
+        return {
+            success: false,
+            error: (error as Error).message || 'Failed to compress images',
+            errorType: 'unknown',
+        };
+    }
 };
 
 export const convertPdfToImages = async (

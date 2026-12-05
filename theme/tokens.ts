@@ -11,6 +11,7 @@ export {
     type ConversionMode,
     type ImageExportDpi,
     type ImageExportFormat,
+    type ImageMaxSize,
     type ThemePalette,
     type ThemePreference,
     type ToolType,
@@ -43,6 +44,14 @@ export const TOOL_DEFINITIONS: Record<ToolType, ToolDefinition> = {
         descKey: 'toolPdfToImageDesc',
         actionTextKey: 'convertToImages',
         tagKey: 'tagPreview',
+    },
+    imagecompress: {
+        id: 'imagecompress',
+        icon: 'contract-outline',
+        titleKey: 'toolImageCompress',
+        descKey: 'toolImageCompressDesc',
+        actionTextKey: 'compressImages',
+        tagKey: 'tagMulti',
     },
     merge: {
         id: 'merge',

@@ -17,6 +17,7 @@ export type ThemePreference = 'system' | 'light' | 'dark';
 export type HistoryToolType =
     | 'darkmode'
     | 'pdf2image'
+    | 'imagecompress'
     | 'unlock'
     | 'protect'
     | 'merge'
@@ -67,7 +68,11 @@ const cleanupHistoryFiles = (item: HistoryItem) => {
     if (item.path && FileSystem.documentDirectory && item.path.startsWith(FileSystem.documentDirectory)) {
         const rel = item.path.slice(FileSystem.documentDirectory.length);
         const topDir = rel.split('/')[0];
-        if (topDir.startsWith('pdf_images_') || topDir.startsWith('out_')) {
+        if (
+            topDir.startsWith('pdf_images_') ||
+            topDir.startsWith('compressed_images_') ||
+            topDir.startsWith('out_')
+        ) {
             FileSystem.deleteAsync(`${FileSystem.documentDirectory}${topDir}`, { idempotent: true }).catch(() => {});
         } else {
             FileSystem.deleteAsync(item.path, { idempotent: true }).catch(() => {});

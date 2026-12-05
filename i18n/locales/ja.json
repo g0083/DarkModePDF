@@ -173,5 +173,16 @@
     "close": "閉じる",
     "back": "戻る",
     "home": "ホーム",
-    "tapToPreview": "タップしてプレビュー"
+    "tapToPreview": "タップしてプレビュー",
+    "toolImageCompress": "画像圧縮",
+    "toolImageCompressDesc": "画像をリサイズ・再圧縮してファイルサイズを削減",
+    "compressImages": "画像を圧縮",
+    "selectImages": "画像を選択",
+    "selectImagesHint": "タップして端末内の画像を複数選択",
+    "imageMaxSizeLabel": "最大解像度 (長辺)",
+    "maxSizeOriginal": "元のサイズ",
+    "maxSizeHint": "長辺を {{size}} に縮小します（元のサイズより小さい場合のみ）",
+    "compressResultTitle": "画像圧縮完了",
+    "imagesCompressedCount": "{{count}}枚の画像を圧縮しました",
+    "sizeReduced": "{{percent}}% 削減"
 }

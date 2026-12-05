@@ -173,5 +173,16 @@
     "close": "Close",
     "back": "Back",
     "home": "Home",
-    "tapToPreview": "Tap to preview"
+    "tapToPreview": "Tap to preview",
+    "toolImageCompress": "Compress Images",
+    "toolImageCompressDesc": "Resize and re-encode images to reduce file size",
+    "compressImages": "Compress Images",
+    "selectImages": "Select Images",
+    "selectImagesHint": "Tap to choose multiple images from your device",
+    "imageMaxSizeLabel": "Max Resolution (long edge)",
+    "maxSizeOriginal": "Original",
+    "maxSizeHint": "Scales the long edge down to {{size}} (only when larger)",
+    "compressResultTitle": "Image Compression Complete",
+    "imagesCompressedCount": "{{count}} image(s) compressed",
+    "sizeReduced": "{{percent}}% smaller"
 }

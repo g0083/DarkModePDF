@@ -45,9 +45,11 @@ export default function ImageResultScreen() {
         format?: string;
         quality?: string;
         fromHistory?: string;
+        tool?: string;
     }>();
 
     const openedFromHistory = params.fromHistory === 'true';
+    const isCompression = params.tool === 'imagecompress';
 
     const [images, setImages] = useState<GeneratedImageItem[]>(() => {
         try {
@@ -225,7 +227,9 @@ export default function ImageResultScreen() {
             }
             const zipBytes = createZipArchive(entries);
             const zipBase64 = btoa(uint8ArrayToBinaryString(zipBytes));
-            const base = (images[0]?.filename || 'images').replace(/_p\d+\.[^.]+$/i, '');
+            const base = (images[0]?.filename || 'images')
+                .replace(/_p\d+\.[^.]+$/i, '')
+                .replace(/_\d+\.[^.]+$/i, '');
             const zipUri = `${FileSystem.cacheDirectory}${base}_images_${Date.now()}.zip`;
             await FileSystem.writeAsStringAsync(zipUri, zipBase64, { encoding: 'base64' });
             setIsSaving(false);
@@ -250,8 +254,10 @@ export default function ImageResultScreen() {
     return (
         <View style={[styles.container, { backgroundColor: theme.background }]}>
             <AppHeader
-                title={t('imageResultTitle')}
-                subtitle={t('imagesGeneratedCount', { count: images.length })}
+                title={t(isCompression ? 'compressResultTitle' : 'imageResultTitle')}
+                subtitle={t(isCompression ? 'imagesCompressedCount' : 'imagesGeneratedCount', {
+                    count: images.length,
+                })}
                 onBack={handleBack}
                 backIcon="arrow-back"
                 backLabel={t('back')}
@@ -308,7 +314,11 @@ export default function ImageResultScreen() {
                                     resizeMode="cover"
                                 />
                                 <View style={styles.pageBadge}>
-                                    <Text style={styles.pageBadgeText}>P.{item.pageNumber}</Text>
+                                    <Text style={styles.pageBadgeText}>
+                                        {item.originalSize !== undefined
+                                            ? `#${item.pageNumber}`
+                                            : `P.${item.pageNumber}`}
+                                    </Text>
                                 </View>
                                 <View style={styles.zoomBadge}>
                                     <Ionicons name="expand-outline" size={14} color="#FFFFFF" />
@@ -324,6 +334,16 @@ export default function ImageResultScreen() {
                                 </Text>
                                 <Text style={[styles.cardDims, { color: theme.textMuted }]}>
                                     {item.width} x {item.height}
+                                    {item.originalSize && item.size && item.originalSize > 0
+                                        ? ` · ${t('sizeReduced', {
+                                              percent: Math.max(
+                                                  0,
+                                                  Math.round(
+                                                      (1 - item.size / item.originalSize) * 100
+                                                  )
+                                              ),
+                                          })}`
+                                        : ''}
                                 </Text>
                                 <View style={styles.cardActions}>
                                     <Pressable
@@ -478,8 +498,10 @@ export default function ImageResultScreen() {
                             </Text>
                             {activePreviewItem && (
                                 <Text style={styles.modalSubtitle}>
-                                    P.{activePreviewItem.pageNumber} ({activePreviewItem.width} x{' '}
-                                    {activePreviewItem.height})
+                                    {isCompression
+                                        ? `#${activePreviewItem.pageNumber}`
+                                        : `P.${activePreviewItem.pageNumber}`}{' '}
+                                    ({activePreviewItem.width} x {activePreviewItem.height})
                                 </Text>
                             )}
                         </View>

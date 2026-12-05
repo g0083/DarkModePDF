@@ -36,6 +36,14 @@ export const Icons = {
             <polyline points="21 15 16 10 5 21" />
         </svg>
     ),
+    Compress: (props: IconProps) => (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round" {...props}>
+            <rect x="3" y="3" width="18" height="18" rx="2" />
+            <path d="M8 12h8" />
+            <path d="m10.5 9.5-2.5 2.5 2.5 2.5" />
+            <path d="m13.5 9.5 2.5 2.5-2.5 2.5" />
+        </svg>
+    ),
     Merge: (props: IconProps) => (
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round" {...props}>
             <rect x="8" y="2" width="12" height="15" rx="2" />

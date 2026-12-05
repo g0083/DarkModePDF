@@ -1,6 +1,7 @@
 export type ToolType =
     | 'darkmode'
     | 'pdf2image'
+    | 'imagecompress'
     | 'unlock'
     | 'protect'
     | 'merge'
@@ -11,6 +12,8 @@ export type ConversionMode = 'standard' | 'smart' | 'raster';
 export type ThemePreference = 'system' | 'light' | 'dark';
 export type ImageExportFormat = 'jpeg' | 'png' | 'webp';
 export type ImageExportDpi = 100 | 150 | 200 | 300;
+/** Maximum long-edge of a compressed image in px. 0 keeps the original size. */
+export type ImageMaxSize = 0 | 500 | 1000 | 2000;
 
 export interface ThemePalette {
     isDark: boolean;
@@ -128,6 +131,7 @@ export const iconSize = {
 
 export const BENTO_SECONDARY_TOOLS: ToolType[] = [
     'pdf2image',
+    'imagecompress',
     'merge',
     'split',
     'rotate',

@@ -35,9 +35,11 @@ import {
     type ToolType,
 } from '../theme/tokens';
 import {
+    compressImages,
     convertPdfToImages,
     ImageExportDpi,
     ImageExportFormat,
+    ImageMaxSize,
     invertPdfColors,
     invertPdfSmart,
     mergePdfs,
@@ -80,6 +82,7 @@ export default function ToolScreen() {
     const [imageFormat, setImageFormat] = useState<ImageExportFormat>('jpeg');
     const [imageQuality, setImageQuality] = useState<number>(85);
     const [imageDpi, setImageDpi] = useState<ImageExportDpi>(200);
+    const [imageMaxSize, setImageMaxSize] = useState<ImageMaxSize>(1000);
 
     // Split / Page selection state
     const [totalPages, setTotalPages] = useState<number>(0);
@@ -159,7 +162,8 @@ export default function ToolScreen() {
                 setOutputFilename(`${cleanName}${suffix}.pdf`);
                 break;
             case 'pdf2image':
-                setOutputFilename(cleanName);
+            case 'imagecompress':
+                setOutputFilename(cleanName.replace(/\.(jpe?g|png|webp)$/i, ''));
                 break;
             case 'unlock':
                 setOutputFilename(`${cleanName}_unlocked.pdf`);
@@ -377,9 +381,10 @@ export default function ToolScreen() {
 
     const pickDocument = async (replaceExisting: boolean = false) => {
         try {
-            const isMultiple = toolId === 'merge' || toolId === 'darkmode';
+            const isMultiple =
+                toolId === 'merge' || toolId === 'darkmode' || toolId === 'imagecompress';
             const result = await DocumentPicker.getDocumentAsync({
-                type: 'application/pdf',
+                type: toolId === 'imagecompress' ? ['image/jpeg', 'image/png', 'image/webp'] : 'application/pdf',
                 copyToCacheDirectory: true,
                 multiple: isMultiple,
             });
@@ -480,6 +485,57 @@ export default function ToolScreen() {
                               progressCb
                           ));
                     break;
+
+                case 'imagecompress': {
+                    const imgResult = await compressImages(
+                        selectedFiles.map((file) => file.uri),
+                        imageFormat,
+                        imageQuality,
+                        imageMaxSize,
+                        outputFilename || selectedFiles[0].name,
+                        progressCb
+                    );
+
+                    if (imgResult.success && imgResult.images && imgResult.images.length > 0) {
+                        setStatus(t('conversionComplete'));
+                        const manifestUri = await writeImageManifest(imgResult.images);
+
+                        await SettingsStorage.addToHistory({
+                            filename:
+                                imgResult.images.length === 1
+                                    ? imgResult.images[0].filename
+                                    : `${outputFilename || selectedFiles[0].name} (${imgResult.images.length})`,
+                            date: Date.now(),
+                            mode: conversionMode,
+                            path: imgResult.images[0].uri,
+                            tool: 'imagecompress',
+                            fileType: 'image',
+                            imagesManifestPath: manifestUri,
+                            imageCount: imgResult.images.length,
+                            format: imageFormat,
+                            quality: imageQuality,
+                        }).catch(console.error);
+
+                        setTimeout(() => {
+                            setIsProcessing(false);
+                            router.push({
+                                pathname: '/image-result' as any,
+                                params: {
+                                    manifestUri,
+                                    format: imageFormat,
+                                    quality: String(imageQuality),
+                                    tool: 'imagecompress',
+                                },
+                            });
+                        }, 100);
+                    } else {
+                        const errMsg = imgResult.error || 'Image compression failed';
+                        setStatus(t('error') + ': ' + errMsg);
+                        Alert.alert(t('error'), errMsg);
+                        setIsProcessing(false);
+                    }
+                    return;
+                }
 
                 case 'pdf2image': {
                     if (selectedPages.size === 0) {
@@ -774,14 +830,20 @@ export default function ToolScreen() {
                                 />
                             </View>
                             <Text style={[styles.emptyPickerTitle, { color: theme.text }]}>
-                                {toolId === 'merge' ? t('selectPdfMulti') : t('selectPdf')}
+                                {toolId === 'imagecompress'
+                                    ? t('selectImages')
+                                    : toolId === 'merge'
+                                      ? t('selectPdfMulti')
+                                      : t('selectPdf')}
                             </Text>
                             <Text
                                 style={[styles.emptyPickerSubtitle, { color: theme.textSecondary }]}
                             >
-                                {toolId === 'merge'
-                                    ? '2つ以上のPDFを選択して結合'
-                                    : 'タップして端末内のPDFファイルを選択'}
+                                {toolId === 'imagecompress'
+                                    ? t('selectImagesHint')
+                                    : toolId === 'merge'
+                                      ? '2つ以上のPDFを選択して結合'
+                                      : 'タップして端末内のPDFファイルを選択'}
                             </Text>
                         </Pressable>
                     ) : (
@@ -1672,6 +1734,410 @@ export default function ToolScreen() {
                                         </>
                                     )}
                                 </View>
+                            ) : toolId === 'imagecompress' ? (
+                                <View style={styles.sectionStack}>
+                                    <View
+                                        style={[
+                                            styles.fileHeaderBanner,
+                                            {
+                                                backgroundColor: theme.surface,
+                                                borderColor: theme.border,
+                                            },
+                                        ]}
+                                    >
+                                        <View style={styles.flex}>
+                                            <Text
+                                                style={[styles.bannerFileName, { color: theme.text }]}
+                                                numberOfLines={1}
+                                            >
+                                                {selectedFiles.length > 1
+                                                    ? t('filesSelected', { count: selectedFiles.length })
+                                                    : firstFile.name}
+                                            </Text>
+                                        </View>
+                                        <Pressable
+                                            style={({ pressed }) => [
+                                                styles.changeFileSmallBtn,
+                                                {
+                                                    backgroundColor: pressed
+                                                        ? theme.surfacePressed
+                                                        : theme.surfaceElevated,
+                                                    borderColor: theme.border,
+                                                },
+                                            ]}
+                                            onPress={() => pickDocument(false)}
+                                            accessibilityRole="button"
+                                        >
+                                            <Text
+                                                style={[
+                                                    styles.changeFileSmallText,
+                                                    { color: theme.text },
+                                                ]}
+                                            >
+                                                {t('changeFile')}
+                                            </Text>
+                                        </Pressable>
+                                    </View>
+
+                                    <View style={styles.optionBlock}>
+                                        {selectedFiles.map((file, idx) => (
+                                            <View
+                                                key={`${file.uri}-${idx}`}
+                                                style={[
+                                                    styles.mergeItemCard,
+                                                    {
+                                                        backgroundColor: theme.surface,
+                                                        borderColor: theme.border,
+                                                    },
+                                                ]}
+                                            >
+                                                <View style={styles.mergeItemTopRow}>
+                                                    <View
+                                                        style={[
+                                                            styles.orderBadge,
+                                                            { backgroundColor: theme.accentSoft },
+                                                        ]}
+                                                    >
+                                                        <Text
+                                                            style={[
+                                                                styles.orderText,
+                                                                { color: theme.accent },
+                                                            ]}
+                                                        >
+                                                            {idx + 1}
+                                                        </Text>
+                                                    </View>
+                                                    <View style={styles.mergeItemMeta}>
+                                                        <Text
+                                                            style={[
+                                                                styles.mergeItemName,
+                                                                { color: theme.text },
+                                                            ]}
+                                                            numberOfLines={1}
+                                                        >
+                                                            {file.name}
+                                                        </Text>
+                                                        {!!file.size && (
+                                                            <Text
+                                                                style={[
+                                                                    styles.mergeItemSize,
+                                                                    { color: theme.textMuted },
+                                                                ]}
+                                                            >
+                                                                {`${(file.size / (1024 * 1024)).toFixed(2)} MB`}
+                                                            </Text>
+                                                        )}
+                                                    </View>
+                                                </View>
+                                            </View>
+                                        ))}
+                                    </View>
+
+                                    {/* Output format - same control as PDF to Image */}
+                                    <View style={styles.optionBlock}>
+                                        <Text
+                                            style={[styles.optionHeading, { color: theme.textMuted }]}
+                                        >
+                                            {t('imageFormatLabel')}
+                                        </Text>
+                                        <View
+                                            style={[
+                                                styles.segmentedControl,
+                                                {
+                                                    backgroundColor: theme.surface,
+                                                    borderColor: theme.border,
+                                                },
+                                            ]}
+                                        >
+                                            {(['jpeg', 'png', 'webp'] as ImageExportFormat[]).map(
+                                                (fmt) => {
+                                                    const active = imageFormat === fmt;
+                                                    return (
+                                                        <Pressable
+                                                            key={fmt}
+                                                            style={[
+                                                                styles.segmentItem,
+                                                                active && {
+                                                                    backgroundColor: theme.accent,
+                                                                },
+                                                            ]}
+                                                            onPress={() => setImageFormat(fmt)}
+                                                            accessibilityRole="button"
+                                                        >
+                                                            <Text
+                                                                style={[
+                                                                    styles.segmentText,
+                                                                    {
+                                                                        color: active
+                                                                            ? theme.accentOnColor
+                                                                            : theme.textSecondary,
+                                                                        fontWeight: active ? '700' : '600',
+                                                                    },
+                                                                ]}
+                                                            >
+                                                                {fmt.toUpperCase()}
+                                                            </Text>
+                                                        </Pressable>
+                                                    );
+                                                }
+                                            )}
+                                        </View>
+                                        <Text
+                                            style={[styles.fieldHint, { color: theme.textMuted }]}
+                                        >
+                                            {imageFormat === 'jpeg'
+                                                ? t('imageFormatJpegHint')
+                                                : imageFormat === 'png'
+                                                  ? t('imageFormatPngHint')
+                                                  : t('imageFormatWebpHint')}
+                                        </Text>
+                                    </View>
+
+                                    {/* Max resolution */}
+                                    <View style={styles.optionBlock}>
+                                        <View style={styles.qualityHeaderRow}>
+                                            <Text
+                                                style={[
+                                                    styles.optionHeading,
+                                                    { color: theme.textMuted, marginBottom: 0 },
+                                                ]}
+                                            >
+                                                {t('imageMaxSizeLabel')}
+                                            </Text>
+                                            <View
+                                                style={[
+                                                    styles.valuePill,
+                                                    {
+                                                        backgroundColor: theme.accentSoft,
+                                                        borderColor: theme.accentBorder,
+                                                    },
+                                                ]}
+                                            >
+                                                <Text
+                                                    style={[
+                                                        styles.valuePillText,
+                                                        { color: theme.accent },
+                                                    ]}
+                                                >
+                                                    {imageMaxSize === 0
+                                                        ? t('maxSizeOriginal')
+                                                        : `${imageMaxSize} px`}
+                                                </Text>
+                                            </View>
+                                        </View>
+                                        <View
+                                            style={[
+                                                styles.segmentedControl,
+                                                {
+                                                    backgroundColor: theme.surface,
+                                                    borderColor: theme.border,
+                                                },
+                                            ]}
+                                        >
+                                            {([0, 500, 1000, 2000] as ImageMaxSize[]).map((size) => {
+                                                const active = imageMaxSize === size;
+                                                return (
+                                                    <Pressable
+                                                        key={size}
+                                                        style={[
+                                                            styles.segmentItem,
+                                                            active && {
+                                                                backgroundColor: theme.accent,
+                                                            },
+                                                        ]}
+                                                        onPress={() => setImageMaxSize(size)}
+                                                        accessibilityRole="button"
+                                                    >
+                                                        <Text
+                                                            style={[
+                                                                styles.presetText,
+                                                                {
+                                                                    textAlign: 'center',
+                                                                    color: active
+                                                                        ? theme.accentOnColor
+                                                                        : theme.textSecondary,
+                                                                    fontWeight: active ? '700' : '600',
+                                                                },
+                                                            ]}
+                                                        >
+                                                            {size === 0
+                                                                ? t('maxSizeOriginal')
+                                                                : `${size}`}
+                                                        </Text>
+                                                    </Pressable>
+                                                );
+                                            })}
+                                        </View>
+                                        <Text
+                                            style={[styles.fieldHint, { color: theme.textMuted }]}
+                                        >
+                                            {t('maxSizeHint', {
+                                                size:
+                                                    imageMaxSize === 0
+                                                        ? t('maxSizeOriginal')
+                                                        : `${imageMaxSize} px`,
+                                            })}
+                                        </Text>
+                                    </View>
+
+                                    {/* Quality - same control as PDF to Image */}
+                                    <View style={styles.optionBlock}>
+                                        <View style={styles.qualityHeaderRow}>
+                                            <Text
+                                                style={[
+                                                    styles.optionHeading,
+                                                    { color: theme.textMuted, marginBottom: 0 },
+                                                ]}
+                                            >
+                                                {t('imageQualityLabel')}
+                                            </Text>
+                                            {imageFormat !== 'png' && (
+                                                <View
+                                                    style={[
+                                                        styles.valuePill,
+                                                        {
+                                                            backgroundColor: theme.accentSoft,
+                                                            borderColor: theme.accentBorder,
+                                                        },
+                                                    ]}
+                                                >
+                                                    <Text
+                                                        style={[
+                                                            styles.valuePillText,
+                                                            { color: theme.accent },
+                                                        ]}
+                                                    >
+                                                        {imageQuality}%
+                                                    </Text>
+                                                </View>
+                                            )}
+                                        </View>
+                                        {imageFormat === 'png' ? (
+                                            <View
+                                                style={[
+                                                    styles.losslessInfoBox,
+                                                    {
+                                                        backgroundColor: theme.surface,
+                                                        borderColor: theme.border,
+                                                    },
+                                                ]}
+                                            >
+                                                <Ionicons
+                                                    name="information-circle-outline"
+                                                    size={18}
+                                                    color={theme.accent}
+                                                />
+                                                <Text
+                                                    style={[
+                                                        styles.losslessInfoText,
+                                                        { color: theme.textSecondary },
+                                                    ]}
+                                                >
+                                                    {t('pngLosslessNote')}
+                                                </Text>
+                                            </View>
+                                        ) : (
+                                            <View style={styles.qualityPanel}>
+                                                <View
+                                                    style={[
+                                                        styles.segmentedControl,
+                                                        {
+                                                            backgroundColor: theme.surface,
+                                                            borderColor: theme.border,
+                                                        },
+                                                    ]}
+                                                >
+                                                    {[
+                                                        { label: `${t('qualityLow')}\n50%`, value: 50 },
+                                                        { label: `${t('qualityMedium')}\n75%`, value: 75 },
+                                                        { label: `${t('qualityHigh')}\n90%`, value: 90 },
+                                                        { label: `${t('qualityMax')}\n100%`, value: 100 },
+                                                    ].map((preset) => {
+                                                        const active = imageQuality === preset.value;
+                                                        return (
+                                                            <Pressable
+                                                                key={preset.value}
+                                                                style={[
+                                                                    styles.segmentItem,
+                                                                    active && {
+                                                                        backgroundColor: theme.accent,
+                                                                    },
+                                                                ]}
+                                                                onPress={() => setImageQuality(preset.value)}
+                                                                accessibilityRole="button"
+                                                            >
+                                                                <Text
+                                                                    style={[
+                                                                        styles.presetText,
+                                                                        {
+                                                                            textAlign: 'center',
+                                                                            color: active
+                                                                                ? theme.accentOnColor
+                                                                                : theme.textSecondary,
+                                                                            fontWeight: active ? '700' : '600',
+                                                                        },
+                                                                    ]}
+                                                                >
+                                                                    {preset.label}
+                                                                </Text>
+                                                            </Pressable>
+                                                        );
+                                                    })}
+                                                </View>
+                                                <View
+                                                    style={[
+                                                        styles.qualityStepperRow,
+                                                        {
+                                                            backgroundColor: theme.surface,
+                                                            borderColor: theme.border,
+                                                        },
+                                                    ]}
+                                                >
+                                                    <Pressable
+                                                        style={[
+                                                            styles.stepperBtn,
+                                                            { backgroundColor: theme.surfaceElevated },
+                                                            imageQuality <= 10 && { opacity: 0.35 },
+                                                        ]}
+                                                        onPress={() => adjustQuality(-5)}
+                                                        disabled={imageQuality <= 10}
+                                                        accessibilityRole="button"
+                                                    >
+                                                        <Ionicons name="remove" size={18} color={theme.text} />
+                                                    </Pressable>
+                                                    <View
+                                                        style={[
+                                                            styles.qualityBarTrack,
+                                                            { backgroundColor: theme.surfaceElevated },
+                                                        ]}
+                                                    >
+                                                        <View
+                                                            style={[
+                                                                styles.qualityBarFill,
+                                                                {
+                                                                    width: `${imageQuality}%`,
+                                                                    backgroundColor: theme.accent,
+                                                                },
+                                                            ]}
+                                                        />
+                                                    </View>
+                                                    <Pressable
+                                                        style={[
+                                                            styles.stepperBtn,
+                                                            { backgroundColor: theme.surfaceElevated },
+                                                            imageQuality >= 100 && { opacity: 0.35 },
+                                                        ]}
+                                                        onPress={() => adjustQuality(5)}
+                                                        disabled={imageQuality >= 100}
+                                                        accessibilityRole="button"
+                                                    >
+                                                        <Ionicons name="add" size={18} color={theme.text} />
+                                                    </Pressable>
+                                                </View>
+                                            </View>
+                                        )}
+                                    </View>
+                                </View>
                             ) : (
                                 <View style={styles.sectionStack}>
                                     <View
@@ -2027,7 +2493,7 @@ export default function ToolScreen() {
                             {!(toolId === 'darkmode' && selectedFiles.length > 1) && (
                             <View style={styles.optionBlock}>
                                 <Text style={[styles.optionHeading, { color: theme.textMuted }]}>
-                                    {toolId === 'pdf2image'
+                                    {toolId === 'pdf2image' || toolId === 'imagecompress'
                                         ? t('outputFilePrefix')
                                         : t('outputFilename')}
                                 </Text>
@@ -2051,16 +2517,21 @@ export default function ToolScreen() {
                                         value={outputFilename}
                                         onChangeText={setOutputFilename}
                                         placeholder={
-                                            toolId === 'pdf2image' ? 'document' : 'output.pdf'
+                                            toolId === 'pdf2image' || toolId === 'imagecompress'
+                                                ? 'image'
+                                                : 'output.pdf'
                                         }
                                         placeholderTextColor={theme.textMuted}
                                         autoCapitalize="none"
                                     />
                                 </View>
-                                {toolId === 'pdf2image' && (
+                                {(toolId === 'pdf2image' || toolId === 'imagecompress') && (
                                     <Text style={[styles.fieldHint, { color: theme.textMuted }]}>
                                         {t('outputFilePrefixHint', {
-                                            example: `${(outputFilename || 'page').replace(/\.(pdf|jpe?g|png|webp)$/i, '')}_p${Array.from(selectedPages).sort((a, b) => a - b)[0] || 1}.${imageFormat === 'jpeg' ? 'jpg' : imageFormat}`,
+                                            example:
+                                                toolId === 'imagecompress'
+                                                    ? `${(outputFilename || 'image').replace(/\.(jpe?g|png|webp)$/i, '')}_1.${imageFormat === 'jpeg' ? 'jpg' : imageFormat}`
+                                                    : `${(outputFilename || 'page').replace(/\.(pdf|jpe?g|png|webp)$/i, '')}_p${Array.from(selectedPages).sort((a, b) => a - b)[0] || 1}.${imageFormat === 'jpeg' ? 'jpg' : imageFormat}`,
                                         })}
                                     </Text>
                                 )}
@@ -2111,10 +2582,12 @@ export default function ToolScreen() {
                                         >
                                             {toolId === 'split'
                                                 ? `選択した ${selectedPages.size} ページを抽出`
-                                                : toolId === 'pdf2image'
-                                                  ? t('convertSelectedPagesToImages', {
-                                                        count: selectedPages.size,
-                                                    })
+                                                : toolId === 'imagecompress'
+                                                  ? t('compressImages')
+                                                  : toolId === 'pdf2image'
+                                                    ? t('convertSelectedPagesToImages', {
+                                                          count: selectedPages.size,
+                                                      })
                                                   : selectedFiles.length > 1 &&
                                                       toolId === 'darkmode'
                                                     ? t('convertAll', {

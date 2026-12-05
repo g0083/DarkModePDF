@@ -9,7 +9,7 @@ import {
     splitPdfBytes,
     type CoreProgressCallback,
 } from '../../shared/pdfCore';
-import type { ImageExportDpi, ImageExportFormat } from '../../shared/tokens';
+import type { ImageExportDpi, ImageExportFormat, ImageMaxSize } from '../../shared/tokens';
 
 export type ProgressCallback = CoreProgressCallback;
 
@@ -29,6 +29,12 @@ export interface GeneratedWebImageItem {
     mimeType: string;
     blob: Blob;
     url: string;
+    /** Original source name / label shown in result grids */
+    label?: string;
+    /** Byte size before compression (image compression only) */
+    originalSize?: number;
+    /** Byte size after compression (image compression only) */
+    size?: number;
 }
 
 export interface ImageExportResult {
@@ -353,6 +359,121 @@ export async function convertPdfToImagesWeb(
         if (pdf) {
             await pdf.destroy().catch(() => {});
         }
+    }
+}
+
+
+
+const loadImageFromFile = (file: File): Promise<{ image: HTMLImageElement; revoke: () => void }> =>
+    new Promise((resolve, reject) => {
+        const objectUrl = URL.createObjectURL(file);
+        const image = new Image();
+        image.onload = () => resolve({ image, revoke: () => URL.revokeObjectURL(objectUrl) });
+        image.onerror = () => {
+            URL.revokeObjectURL(objectUrl);
+            reject(new Error('Failed to decode image. Check that the file is a valid image.'));
+        };
+        image.src = objectUrl;
+    });
+
+/**
+ * Image compression: decode each image, optionally scale it down to a max long edge,
+ * and re-encode it with the chosen format / quality. Fully local, no uploads.
+ */
+export async function compressImagesWeb(
+    files: File[],
+    format: ImageExportFormat,
+    quality: number,
+    maxSize: ImageMaxSize,
+    outputPrefix: string,
+    onProgress?: ProgressCallback
+): Promise<ImageExportResult> {
+    const images: GeneratedWebImageItem[] = [];
+    try {
+        if (files.length === 0) {
+            return { success: false, error: 'No images selected.' };
+        }
+
+        const requestedMime =
+            format === 'png' ? 'image/png' : format === 'webp' ? 'image/webp' : 'image/jpeg';
+        const cleanPrefix = (outputPrefix || 'image').replace(/\.(jpe?g|png|webp)$/i, '');
+        const normalizedQuality = Math.max(0.1, Math.min(1, quality / 100));
+
+        const canvas = document.createElement('canvas');
+        const ctx = canvas.getContext('2d');
+        if (!ctx) throw new Error('Canvas 2D context unavailable');
+
+        for (let i = 0; i < files.length; i++) {
+            onProgress?.(i + 1, files.length);
+            const file = files[i];
+            const { image, revoke } = await loadImageFromFile(file);
+            try {
+                const naturalWidth = image.naturalWidth || image.width;
+                const naturalHeight = image.naturalHeight || image.height;
+                if (!naturalWidth || !naturalHeight) {
+                    throw new Error(`Invalid image dimensions: ${file.name}`);
+                }
+
+                let scale =
+                    maxSize > 0 ? Math.min(1, maxSize / Math.max(naturalWidth, naturalHeight)) : 1;
+                scale = clampScaleForCanvas(naturalWidth, naturalHeight, scale);
+
+                const width = Math.max(1, Math.round(naturalWidth * scale));
+                const height = Math.max(1, Math.round(naturalHeight * scale));
+                canvas.width = width;
+                canvas.height = height;
+
+                if (requestedMime === 'image/jpeg') {
+                    ctx.fillStyle = '#FFFFFF';
+                    ctx.fillRect(0, 0, width, height);
+                } else {
+                    ctx.clearRect(0, 0, width, height);
+                }
+                ctx.drawImage(image, 0, 0, width, height);
+
+                const blob = await new Promise<Blob>((resolve, reject) => {
+                    canvas.toBlob(
+                        (b) => (b ? resolve(b) : reject(new Error('Image encoding failed'))),
+                        requestedMime,
+                        format === 'png' ? undefined : normalizedQuality
+                    );
+                });
+
+                const actualMime = blob.type || requestedMime;
+                const ext =
+                    actualMime === 'image/png'
+                        ? 'png'
+                        : actualMime === 'image/webp'
+                          ? 'webp'
+                          : 'jpg';
+
+                images.push({
+                    filename: `${cleanPrefix}_${i + 1}.${ext}`,
+                    pageNumber: i + 1,
+                    label: file.name,
+                    width,
+                    height,
+                    mimeType: actualMime,
+                    blob,
+                    url: URL.createObjectURL(blob),
+                    originalSize: file.size,
+                    size: blob.size,
+                });
+            } finally {
+                revoke();
+            }
+        }
+
+        return { success: true, images };
+    } catch (error) {
+        images.forEach((img) => {
+            try {
+                URL.revokeObjectURL(img.url);
+            } catch {
+                // ignore
+            }
+        });
+        return { success: false, error: (error as Error).message || 'Image compression failed.' };
     }
 }
 

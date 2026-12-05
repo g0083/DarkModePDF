@@ -2,6 +2,7 @@ import type {
     ConversionMode,
     ImageExportDpi,
     ImageExportFormat,
+    ImageMaxSize,
     ThemePreference,
     ToolType,
 } from '../../shared/tokens';
@@ -10,6 +11,7 @@ export type {
     ConversionMode,
     ImageExportDpi,
     ImageExportFormat,
+    ImageMaxSize,
     ThemePreference,
     ToolType,
 };
@@ -21,6 +23,9 @@ export interface StoredImageItem {
     height: number;
     mimeType: string;
     blob: Blob;
+    label?: string;
+    originalSize?: number;
+    size?: number;
 }
 
 export interface HistoryRecord {

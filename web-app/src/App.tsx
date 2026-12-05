@@ -8,6 +8,7 @@ import { AppHeader } from './components/AppHeader';
 import { Icons } from './components/Icons';
 import { PdfPreview } from './components/PdfPreview';
 import {
+    compressImagesWeb,
     convertPdfToImagesWeb,
     mergePdfsWeb,
     protectPdfWeb,
@@ -27,6 +28,7 @@ import {
     type HistoryRecord,
     type ImageExportDpi,
     type ImageExportFormat,
+    type ImageMaxSize,
     type ThemePreference,
     type ToolType,
 } from './storage';
@@ -71,6 +73,7 @@ interface ImageResultState {
     format: ImageExportFormat;
     quality: number;
     fromHistory: boolean;
+    tool?: ToolType;
 }
 
 interface ToolMeta {
@@ -82,6 +85,7 @@ interface ToolMeta {
 
 const SECONDARY_TOOLS: ToolMeta[] = [
     { id: 'pdf2image', titleKey: 'toolPdfToImage', descKey: 'toolPdfToImageDesc', tagKey: 'tagPreview' },
+    { id: 'imagecompress', titleKey: 'toolImageCompress', descKey: 'toolImageCompressDesc', tagKey: 'tagMulti' },
     { id: 'merge', titleKey: 'toolMerge', descKey: 'toolMergeDesc', tagKey: 'tagMulti' },
     { id: 'split', titleKey: 'toolSplit', descKey: 'toolSplitDesc', tagKey: 'tagPreview' },
     { id: 'rotate', titleKey: 'toolRotate', descKey: 'toolRotateDesc' },
@@ -95,6 +99,8 @@ const renderToolIcon = (toolId: ToolType, className = 'w-5 h-5') => {
             return <Icons.Moon className={className} />;
         case 'pdf2image':
             return <Icons.Images className={className} />;
+        case 'imagecompress':
+            return <Icons.Compress className={className} />;
         case 'merge':
             return <Icons.Merge className={className} />;
         case 'split':
@@ -114,6 +120,8 @@ const getToolTitleKey = (toolId: ToolType): keyof TranslationType => {
             return 'toolDarkMode';
         case 'pdf2image':
             return 'toolPdfToImage';
+        case 'imagecompress':
+            return 'toolImageCompress';
         case 'merge':
             return 'toolMerge';
         case 'split':
@@ -133,6 +141,8 @@ const getToolDescKey = (toolId: ToolType): keyof TranslationType => {
             return 'toolDarkModeDesc';
         case 'pdf2image':
             return 'toolPdfToImageDesc';
+        case 'imagecompress':
+            return 'toolImageCompressDesc';
         case 'merge':
             return 'toolMergeDesc';
         case 'split':
@@ -269,6 +279,7 @@ export default function App() {
     const [imageFormat, setImageFormat] = useState<ImageExportFormat>('jpeg');
     const [imageDpi, setImageDpi] = useState<ImageExportDpi>(200);
     const [imageQuality, setImageQuality] = useState<number>(85);
+    const [imageMaxSize, setImageMaxSize] = useState<ImageMaxSize>(1000);
     const [totalPages, setTotalPages] = useState<number>(0);
     const [selectedPages, setSelectedPages] = useState<Set<number>>(new Set());
     const [thumbnails, setThumbnails] = useState<Record<number, string>>({});
@@ -462,11 +473,13 @@ export default function App() {
 
     const computeDefaultFilename = useCallback(
         (tool: ToolType, baseName: string) => {
-            const clean = baseName.replace(/\.pdf$/i, '');
+            const clean = baseName.replace(/\.(pdf|jpe?g|png|webp)$/i, '');
             switch (tool) {
                 case 'darkmode':
                     return `${clean}${suffix || '_dark'}.pdf`;
                 case 'pdf2image':
+                    return clean;
+                case 'imagecompress':
                     return clean;
                 case 'merge':
                     return `merged_${Date.now()}.pdf`;
@@ -636,6 +649,9 @@ export default function App() {
                     setOutputFilename(computeDefaultFilename('darkmode', combined[0].name));
                     return combined;
                 });
+            } else if (activeTool === 'imagecompress') {
+                setSelectedFiles(incoming);
+                setOutputFilename(computeDefaultFilename(activeTool, incoming[0].name));
             } else {
                 const chosen = [incoming[0]];
                 setSelectedFiles(chosen);
@@ -650,8 +666,16 @@ export default function App() {
 
     const { getRootProps, getInputProps, isDragActive, open: openFileDialog } = useDropzone({
         onDrop: handleFilesChosen,
-        accept: { 'application/pdf': ['.pdf'] },
-        multiple: activeTool === 'merge' || activeTool === 'darkmode',
+        accept:
+            activeTool === 'imagecompress'
+                ? {
+                      'image/jpeg': ['.jpg', '.jpeg'],
+                      'image/png': ['.png'],
+                      'image/webp': ['.webp'],
+                  }
+                : { 'application/pdf': ['.pdf'] },
+        multiple:
+            activeTool === 'merge' || activeTool === 'darkmode' || activeTool === 'imagecompress',
         noClick: true,
         noKeyboard: true,
     });
@@ -800,6 +824,61 @@ export default function App() {
                 return;
             }
 
+            // Image Compression
+            if (activeTool === 'imagecompress') {
+                const imgRes = await compressImagesWeb(
+                    selectedFiles,
+                    imageFormat,
+                    imageQuality,
+                    imageMaxSize,
+                    outputFilename || first.name,
+                    onProgress
+                );
+                if (imgRes.success && imgRes.images && imgRes.images.length > 0) {
+                    const totalBytes = imgRes.images.reduce((acc, item) => acc + item.blob.size, 0);
+                    const originalBytes = imgRes.images.reduce(
+                        (acc, item) => acc + (item.originalSize || 0),
+                        0
+                    );
+                    await WebHistoryStorage.add({
+                        filename:
+                            imgRes.images.length === 1
+                                ? imgRes.images[0].filename
+                                : `${(outputFilename || first.name).replace(/\.(jpe?g|png|webp)$/i, '')} (${imgRes.images.length})`,
+                        date: Date.now(),
+                        mode: conversionMode,
+                        tool: 'imagecompress',
+                        fileType: 'image',
+                        size: totalBytes || originalBytes,
+                        images: imgRes.images.map((im) => ({
+                            filename: im.filename,
+                            pageNumber: im.pageNumber,
+                            width: im.width,
+                            height: im.height,
+                            mimeType: im.mimeType,
+                            blob: im.blob,
+                            label: im.label,
+                            originalSize: im.originalSize,
+                            size: im.size,
+                        })),
+                        format: imageFormat,
+                        quality: imageQuality,
+                    });
+                    await refreshHistory();
+                    setImageResult({
+                        images: imgRes.images,
+                        format: imageFormat,
+                        quality: imageQuality,
+                        fromHistory: false,
+                        tool: 'imagecompress',
+                    });
+                    navigateTo('image-result');
+                } else {
+                    setErrorMsg(imgRes.error || 'Image compression failed');
+                }
+                setIsProcessing(false);
+                return;
+            }
             // PDF to Image
             if (activeTool === 'pdf2image') {
                 if (selectedPages.size === 0) {
@@ -940,6 +1019,7 @@ export default function App() {
                 format: record.format || 'jpeg',
                 quality: record.quality ?? 85,
                 fromHistory: true,
+                tool: record.tool,
             });
             navigateTo('image-result');
         } else if (record.blob) {
@@ -1382,15 +1462,21 @@ export default function App() {
                                 <Icons.Upload className="w-7 h-7" />
                             </div>
                             <p className="text-base font-bold" style={{ color: 'var(--text)' }}>
-                                {activeTool === 'merge' || activeTool === 'darkmode'
-                                    ? t.selectPdfMulti
-                                    : t.selectPdf}
+                                {activeTool === 'imagecompress'
+                                    ? t.selectImages
+                                    : activeTool === 'merge' || activeTool === 'darkmode'
+                                      ? t.selectPdfMulti
+                                      : t.selectPdf}
                             </p>
                             <p
                                 className="text-xs sm:text-sm mt-1.5"
                                 style={{ color: 'var(--text-secondary)' }}
                             >
-                                {activeTool === 'merge' ? t.dropHintMerge : t.dropHint}
+                                {activeTool === 'imagecompress'
+                                    ? t.dropHintImages
+                                    : activeTool === 'merge'
+                                      ? t.dropHintMerge
+                                      : t.dropHint}
                             </p>
                         </button>
                     ) : (
@@ -1615,6 +1701,208 @@ export default function App() {
                                             })()}
                                         </div>
                                     ))}
+                                </div>
+                            ) : activeTool === 'imagecompress' ? (
+                                <div className="flex flex-col gap-3">
+                                    <div className="flex items-center justify-between">
+                                        <span
+                                            className="text-[11px] font-bold uppercase tracking-wider"
+                                            style={{ color: 'var(--text-muted)' }}
+                                        >
+                                            {t.selectImages} ({selectedFiles.length})
+                                        </span>
+                                        <button
+                                            type="button"
+                                            onClick={openFileDialog}
+                                            className="inline-flex items-center gap-1 h-9 px-3 rounded-xl border text-xs font-bold"
+                                            style={{
+                                                backgroundColor: 'var(--accent-soft)',
+                                                borderColor: 'var(--accent-border)',
+                                                color: 'var(--accent)',
+                                            }}
+                                        >
+                                            <Icons.Plus className="w-4 h-4" />
+                                            {t.addMore}
+                                        </button>
+                                    </div>
+                                    <div className="flex flex-col gap-2">
+                                        {selectedFiles.map((file, idx) => (
+                                            <div
+                                                key={`${file.name}-${idx}`}
+                                                className="rounded-xl border px-3 py-2.5 flex items-center gap-3"
+                                                style={{
+                                                    backgroundColor: 'var(--surface)',
+                                                    borderColor: 'var(--border)',
+                                                }}
+                                            >
+                                                <span
+                                                    className="w-7 h-7 rounded-lg flex items-center justify-center text-[11px] font-bold shrink-0"
+                                                    style={{
+                                                        backgroundColor: 'var(--accent-soft)',
+                                                        color: 'var(--accent)',
+                                                    }}
+                                                >
+                                                    {idx + 1}
+                                                </span>
+                                                <div className="min-w-0 flex-1">
+                                                    <p
+                                                        className="text-sm font-semibold truncate"
+                                                        style={{ color: 'var(--text)' }}
+                                                    >
+                                                        {file.name}
+                                                    </p>
+                                                    <p
+                                                        className="text-[11px]"
+                                                        style={{ color: 'var(--text-muted)' }}
+                                                    >
+                                                        {file.size > 0
+                                                            ? `${(file.size / (1024 * 1024)).toFixed(2)} MB`
+                                                            : file.type || 'image'}
+                                                    </p>
+                                                </div>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => removeFile(idx)}
+                                                    aria-label={t.deleteItem}
+                                                    className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
+                                                    style={{
+                                                        backgroundColor: 'var(--surface-elevated)',
+                                                        color: 'var(--text-muted)',
+                                                    }}
+                                                >
+                                                    <Icons.Trash className="w-4 h-4" />
+                                                </button>
+                                            </div>
+                                        ))}
+                                    </div>
+
+                                    {/* Output format - same control as PDF to Image */}
+                                    <div className="flex flex-col gap-4 mt-1">
+                                        <div>
+                                            <p className="text-[11px] font-bold uppercase tracking-wider mb-2" style={{ color: 'var(--text-muted)' }}>
+                                                {t.imageFormatLabel}
+                                            </p>
+                                            <div className="grid grid-cols-3 gap-1 p-1 rounded-xl border" style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}>
+                                                {(['jpeg', 'png', 'webp'] as ImageExportFormat[]).map((fmt) => {
+                                                    const active = imageFormat === fmt;
+                                                    return (
+                                                        <button key={fmt} type="button" onClick={() => setImageFormat(fmt)}
+                                                            className="h-10 rounded-lg text-xs font-bold transition-colors"
+                                                            style={{
+                                                                backgroundColor: active ? 'var(--accent)' : 'transparent',
+                                                                color: active ? 'var(--accent-on)' : 'var(--text-secondary)',
+                                                            }}
+                                                        >
+                                                            {fmt.toUpperCase()}
+                                                        </button>
+                                                    );
+                                                })}
+                                            </div>
+                                            <p className="text-xs mt-1.5" style={{ color: 'var(--text-muted)' }}>
+                                                {imageFormat === 'jpeg'
+                                                    ? t.imageFormatJpegHint
+                                                    : imageFormat === 'png'
+                                                      ? t.imageFormatPngHint
+                                                      : t.imageFormatWebpHint}
+                                            </p>
+                                        </div>
+
+                                        {/* Max resolution */}
+                                        <div>
+                                            <div className="flex items-center justify-between mb-2">
+                                                <span className="text-[11px] font-bold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
+                                                    {t.imageMaxSizeLabel}
+                                                </span>
+                                                <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold border"
+                                                    style={{ backgroundColor: 'var(--accent-soft)', borderColor: 'var(--accent-border)', color: 'var(--accent)' }}
+                                                >
+                                                    {imageMaxSize === 0 ? t.maxSizeOriginal : `${imageMaxSize} px`}
+                                                </span>
+                                            </div>
+                                            <div className="grid grid-cols-4 gap-1 p-1 rounded-xl border" style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}>
+                                                {([0, 500, 1000, 2000] as ImageMaxSize[]).map((size) => {
+                                                    const active = imageMaxSize === size;
+                                                    return (
+                                                        <button key={size} type="button" onClick={() => setImageMaxSize(size)}
+                                                            className="py-2 rounded-lg text-[11px] font-bold leading-tight transition-colors"
+                                                            style={{
+                                                                backgroundColor: active ? 'var(--accent)' : 'transparent',
+                                                                color: active ? 'var(--accent-on)' : 'var(--text-secondary)',
+                                                            }}
+                                                        >
+                                                            <div>{size === 0 ? t.maxSizeOriginal : size}</div>
+                                                        </button>
+                                                    );
+                                                })}
+                                            </div>
+                                            <p className="text-xs mt-1.5" style={{ color: 'var(--text-muted)' }}>
+                                                {t.maxSizeHint.replace('{{size}}', imageMaxSize === 0 ? t.maxSizeOriginal : `${imageMaxSize} px`)}
+                                            </p>
+                                        </div>
+
+                                        {/* Quality */}
+                                        <div>
+                                            <div className="flex items-center justify-between mb-2">
+                                                <span className="text-[11px] font-bold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
+                                                    {t.imageQualityLabel}
+                                                </span>
+                                                {imageFormat !== 'png' && (
+                                                    <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold border"
+                                                        style={{ backgroundColor: 'var(--accent-soft)', borderColor: 'var(--accent-border)', color: 'var(--accent)' }}
+                                                    >
+                                                        {imageQuality}%
+                                                    </span>
+                                                )}
+                                            </div>
+                                            {imageFormat === 'png' ? (
+                                                <div className="rounded-xl border p-3 text-xs" style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)', color: 'var(--text-secondary)' }}>
+                                                    {t.pngLosslessNote}
+                                                </div>
+                                            ) : (
+                                                <div className="flex flex-col gap-2">
+                                                    <div className="grid grid-cols-4 gap-1 p-1 rounded-xl border" style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}>
+                                                        {[
+                                                            { label: t.qualityLow, val: 50 },
+                                                            { label: t.qualityMedium, val: 75 },
+                                                            { label: t.qualityHigh, val: 90 },
+                                                            { label: t.qualityMax, val: 100 },
+                                                        ].map((p) => {
+                                                            const active = imageQuality === p.val;
+                                                            return (
+                                                                <button key={p.val} type="button" onClick={() => setImageQuality(p.val)}
+                                                                    className="py-2 rounded-lg text-[11px] font-bold leading-tight"
+                                                                    style={{
+                                                                        backgroundColor: active ? 'var(--accent)' : 'transparent',
+                                                                        color: active ? 'var(--accent-on)' : 'var(--text-secondary)',
+                                                                    }}
+                                                                >
+                                                                    <div>{p.label}</div>
+                                                                    <div>{p.val}%</div>
+                                                                </button>
+                                                            );
+                                                        })}
+                                                    </div>
+                                                    <div className="rounded-xl border p-2.5 flex items-center gap-3" style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}>
+                                                        <button type="button" onClick={() => setImageQuality((q) => Math.max(10, q - 5))} disabled={imageQuality <= 10}
+                                                            className="w-9 h-9 rounded-lg flex items-center justify-center disabled:opacity-35"
+                                                            style={{ backgroundColor: 'var(--surface-elevated)', color: 'var(--text)' }}
+                                                        >
+                                                            <Icons.Minus className="w-4 h-4" />
+                                                        </button>
+                                                        <div className="flex-1 h-2 rounded-full overflow-hidden" style={{ backgroundColor: 'var(--surface-elevated)' }}>
+                                                            <div className="h-full rounded-full transition-all" style={{ width: `${imageQuality}%`, backgroundColor: 'var(--accent)' }} />
+                                                        </div>
+                                                        <button type="button" onClick={() => setImageQuality((q) => Math.min(100, q + 5))} disabled={imageQuality >= 100}
+                                                            className="w-9 h-9 rounded-lg flex items-center justify-center disabled:opacity-35"
+                                                            style={{ backgroundColor: 'var(--surface-elevated)', color: 'var(--text)' }}
+                                                        >
+                                                            <Icons.Plus className="w-4 h-4" />
+                                                        </button>
+                                                    </div>
+                                                </div>
+                                            )}
+                                        </div>
+                                    </div>
                                 </div>
                             ) : activeTool === 'split' || activeTool === 'pdf2image' ? (
                                 /* SPLIT / PDF-TO-IMAGE PAGE SELECTOR */
@@ -2289,7 +2577,7 @@ export default function App() {
                                         className="text-[11px] font-bold uppercase tracking-wider mb-2"
                                         style={{ color: 'var(--text-muted)' }}
                                     >
-                                        {activeTool === 'pdf2image'
+                                        {activeTool === 'pdf2image' || activeTool === 'imagecompress'
                                             ? t.outputFilePrefix
                                             : t.outputFilename}
                                     </p>
@@ -2339,8 +2627,10 @@ export default function App() {
                                         <span>
                                             {activeTool === 'split'
                                                 ? `${t.extractSelectedPages} (${selectedPages.size})`
-                                                : activeTool === 'pdf2image'
-                                                  ? `${t.convertToImages} (${selectedPages.size})`
+                                                : activeTool === 'imagecompress'
+                                                  ? t.compressImages
+                                                  : activeTool === 'pdf2image'
+                                                    ? `${t.convertToImages} (${selectedPages.size})`
                                                   : activeTool === 'darkmode' &&
                                                       selectedFiles.length > 1
                                                     ? `${t.convertAll} (${selectedFiles.length})`
@@ -2682,12 +2972,13 @@ export default function App() {
                 : `${imageResult.format.toUpperCase()} ${imageResult.quality}%`;
         const activeModalImg =
             imageModalIdx !== null ? imageResult.images[imageModalIdx] : null;
+        const isCompression = imageResult.tool === 'imagecompress';
 
         return (
             <div className="min-h-screen flex flex-col pb-10" style={{ backgroundColor: 'var(--bg)' }}>
                 <AppHeader
-                    title={t.imageResultTitle}
-                    subtitle={`${imageResult.images.length} ${t.imagesGenerated}`}
+                    title={isCompression ? t.compressResultTitle : t.imageResultTitle}
+                    subtitle={`${imageResult.images.length} ${isCompression ? t.imagesCompressedCount : t.imagesGenerated}`}
                     onBack={goBackInApp}
                     backLabel={t.back}
                     rightSlot={
@@ -2723,10 +3014,9 @@ export default function App() {
                             const zipBlob = new Blob([new Uint8Array(zipBytes)], {
                                 type: 'application/zip',
                             });
-                            const base = (imageResult.images[0]?.filename || 'images').replace(
-                                /_p\d+\.[^.]+$/i,
-                                ''
-                            );
+                            const base = (imageResult.images[0]?.filename || 'images')
+                                .replace(/_p\d+\.[^.]+$/i, '')
+                                .replace(/_\d+\.[^.]+$/i, '');
                             download(zipBlob, `${base}_images.zip`, 'application/zip');
                         }}
                         className="w-full h-12 rounded-xl font-bold text-sm flex items-center justify-center gap-2"
@@ -2765,7 +3055,9 @@ export default function App() {
                                         className="w-full h-full object-cover"
                                     />
                                     <span className="absolute bottom-1.5 left-1.5 bg-black/75 text-white text-[10px] font-bold px-1.5 py-0.5 rounded">
-                                        P.{item.pageNumber}
+                                        {isCompression
+                                            ? `#${item.pageNumber}`
+                                            : `P.${item.pageNumber}`}
                                     </span>
                                     <span className="absolute top-1.5 right-1.5 w-6 h-6 rounded-full bg-black/65 text-white flex items-center justify-center">
                                         <Icons.Expand className="w-3 h-3" />
@@ -2781,6 +3073,20 @@ export default function App() {
                                     </p>
                                     <p className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
                                         {item.width} x {item.height}
+                                        {item.originalSize && item.size && item.originalSize > 0
+                                            ? ` · ${t.sizeReduced.replace(
+                                                  '{{percent}}',
+                                                  String(
+                                                      Math.max(
+                                                          0,
+                                                          Math.round(
+                                                              (1 - item.size / item.originalSize) *
+                                                                  100
+                                                          )
+                                                      )
+                                                  )
+                                              )}`
+                                            : ''}
                                     </p>
                                     <div className="grid grid-cols-2 gap-1.5 mt-1">
                                         <button
@@ -2834,8 +3140,10 @@ export default function App() {
                                     {activeModalImg.filename}
                                 </p>
                                 <p className="text-xs text-white/60">
-                                    P.{activeModalImg.pageNumber} ({activeModalImg.width} x{' '}
-                                    {activeModalImg.height})
+                                    {isCompression
+                                        ? `#${activeModalImg.pageNumber}`
+                                        : `P.${activeModalImg.pageNumber}`}{' '}
+                                    ({activeModalImg.width} x {activeModalImg.height})
                                 </p>
                             </div>
                             <button

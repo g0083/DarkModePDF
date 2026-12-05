@@ -48,6 +48,7 @@ export async function previewHistoryItem(
                             format: item.format || 'jpeg',
                             quality: String(item.quality ?? 85),
                             fromHistory: 'true',
+                            tool: item.tool || 'pdf2image',
                         },
                     });
                     return;
