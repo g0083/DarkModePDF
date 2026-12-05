@@ -184,5 +184,17 @@
     "maxSizeHint": "Scales the long edge down to {{size}} (only when larger)",
     "compressResultTitle": "Image Compression Complete",
     "imagesCompressedCount": "{{count}} image(s) compressed",
-    "sizeReduced": "{{percent}}% smaller"
+    "sizeReduced": "{{percent}}% smaller",
+    "sizeIncreased": "{{percent}}% larger",
+    "sizeUnchanged": "No size change",
+    "compressionHint": "JPEG, PNG and WebP. Up to 50 images, 30 MB / 64 megapixels each, 100 MB total input and output. Original size is capped at 4096 px / 16 megapixels. Output may be larger. PNG quality is not adjustable.",
+    "compressionBatchBytesLimit": "Total input or output exceeds 100 MB. Select fewer images or a lower resolution.",
+    "compressionBatchLimit": "Select between 1 and 50 images.",
+    "compressionFileLimit": "Each image must be 30 MB or smaller.",
+    "compressionPixelLimit": "Images above 64 megapixels cannot be processed.",
+    "compressionInvalidImage": "Unable to read the image. Choose a valid supported image.",
+    "compressionUnsupported": "This device cannot encode the selected format. Choose JPEG or PNG.",
+    "compressionRejected": "Choose JPEG, PNG or WebP images.",
+    "maxSizeOriginalHint": "Keeps the original resolution within the safety limits.",
+    "addMoreImages": "Add Images"
 }

@@ -4,6 +4,7 @@ import { useDropzone } from 'react-dropzone';
 import { pdfjs } from 'react-pdf';
 import { darkTheme, lightTheme } from '../../shared/tokens';
 import { createZipArchive } from '../../shared/zipUtils';
+import { getCompressionErrorKey, getCompressionSizeText, getImageFormatLabel, validateImageBatch } from '../../shared/imageCompression';
 import { AppHeader } from './components/AppHeader';
 import { Icons } from './components/Icons';
 import { PdfPreview } from './components/PdfPreview';
@@ -626,7 +627,7 @@ export default function App() {
 
     const handleFilesChosen = useCallback(
         (incoming: File[]) => {
-            if (incoming.length === 0) return;
+            if (incoming.length === 0 || isProcessingRef.current) return;
             setErrorMsg(null);
 
             if (activeTool === 'merge') {
@@ -650,8 +651,22 @@ export default function App() {
                     return combined;
                 });
             } else if (activeTool === 'imagecompress') {
-                setSelectedFiles(incoming);
-                setOutputFilename(computeDefaultFilename(activeTool, incoming[0].name));
+                const combined = [...selectedFiles, ...incoming].filter(
+                    (file, index, all) => all.findIndex((other) =>
+                        other.name === file.name && other.size === file.size &&
+                        other.lastModified === file.lastModified
+                    ) === index
+                );
+                try {
+                    validateImageBatch(combined.map((file) => file.size));
+                } catch (error) {
+                    setErrorMsg(t[getCompressionErrorKey((error as Error).message)]);
+                    return;
+                }
+                setSelectedFiles(combined);
+                if (selectedFiles.length === 0) {
+                    setOutputFilename(computeDefaultFilename(activeTool, combined[0].name));
+                }
             } else {
                 const chosen = [incoming[0]];
                 setSelectedFiles(chosen);
@@ -661,11 +676,13 @@ export default function App() {
                 }
             }
         },
-        [activeTool, computeDefaultFilename, loadPagesForFile, loadMergeFilePages]
+        [activeTool, computeDefaultFilename, loadPagesForFile, loadMergeFilePages, selectedFiles, t]
     );
 
     const { getRootProps, getInputProps, isDragActive, open: openFileDialog } = useDropzone({
         onDrop: handleFilesChosen,
+        disabled: isProcessing,
+        onDropRejected: () => setErrorMsg(activeTool === 'imagecompress' ? t.compressionRejected : t.failedLoadPdf),
         accept:
             activeTool === 'imagecompress'
                 ? {
@@ -774,7 +791,8 @@ export default function App() {
     };
 
     const handleExecute = async () => {
-        if (selectedFiles.length === 0) return;
+        if (selectedFiles.length === 0 || isProcessingRef.current) return;
+        isProcessingRef.current = true;
         setErrorMsg(null);
         setIsProcessing(true);
         setProgressText(t.processing);
@@ -874,7 +892,7 @@ export default function App() {
                     });
                     navigateTo('image-result');
                 } else {
-                    setErrorMsg(imgRes.error || 'Image compression failed');
+                    setErrorMsg(t[getCompressionErrorKey(imgRes.error || '')]);
                 }
                 setIsProcessing(false);
                 return;
@@ -1003,6 +1021,7 @@ export default function App() {
         } catch (err) {
             setErrorMsg((err as Error).message || 'Unexpected error');
         } finally {
+            isProcessingRef.current = false;
             setIsProcessing(false);
             setProgressText('');
         }
@@ -1439,6 +1458,12 @@ export default function App() {
                         {t[getToolDescKey(activeTool)]}
                     </p>
 
+                    {selectedFiles.length === 0 && errorMsg && (
+                        <p role="alert" className="mb-4 text-sm" style={{ color: 'var(--danger)' }}>{errorMsg}</p>
+                    )}
+                    {selectedFiles.length === 0 && activeTool === 'imagecompress' && (
+                        <p className="mb-4 text-xs" style={{ color: 'var(--text-muted)' }}>{t.compressionHint}</p>
+                    )}
                     {selectedFiles.length === 0 ? (
                         <button
                             type="button"
@@ -1480,7 +1505,7 @@ export default function App() {
                             </p>
                         </button>
                     ) : (
-                        <div className="flex flex-col gap-5">
+                        <fieldset disabled={isProcessing} aria-busy={isProcessing} className="flex flex-col gap-5 min-w-0">
                             {/* MERGE LIST */}
                             {activeTool === 'merge' ? (
                                 <div className="flex flex-col gap-3">
@@ -1725,6 +1750,7 @@ export default function App() {
                                             {t.addMore}
                                         </button>
                                     </div>
+                                    <p className="text-xs" style={{ color: 'var(--text-muted)' }}>{t.compressionHint}</p>
                                     <div className="flex flex-col gap-2">
                                         {selectedFiles.map((file, idx) => (
                                             <div
@@ -1836,7 +1862,7 @@ export default function App() {
                                                 })}
                                             </div>
                                             <p className="text-xs mt-1.5" style={{ color: 'var(--text-muted)' }}>
-                                                {t.maxSizeHint.replace('{{size}}', imageMaxSize === 0 ? t.maxSizeOriginal : `${imageMaxSize} px`)}
+{imageMaxSize === 0 ? t.maxSizeOriginalHint : t.maxSizeHint.replace('{{size}}', `${imageMaxSize} px`)}
                                             </p>
                                         </div>
 
@@ -2641,7 +2667,7 @@ export default function App() {
                                     </>
                                 )}
                             </button>
-                        </div>
+                        </fieldset>
                     )}
                 </main>
 
@@ -2966,10 +2992,10 @@ export default function App() {
     // VIEW: IMAGE EXPORT RESULT
     // =========================================================
     if (view === 'image-result' && imageResult) {
-        const badge =
-            imageResult.format === 'png'
-                ? 'PNG'
-                : `${imageResult.format.toUpperCase()} ${imageResult.quality}%`;
+        const actualFormats = [...new Set(imageResult.images.map((image) => getImageFormatLabel(image.mimeType)))];
+        const badge = actualFormats.length === 1 && actualFormats[0] !== 'PNG'
+            ? `${actualFormats[0]} ${imageResult.quality}%`
+            : actualFormats.join(' / ');
         const activeModalImg =
             imageModalIdx !== null ? imageResult.images[imageModalIdx] : null;
         const isCompression = imageResult.tool === 'imagecompress';
@@ -2978,7 +3004,9 @@ export default function App() {
             <div className="min-h-screen flex flex-col pb-10" style={{ backgroundColor: 'var(--bg)' }}>
                 <AppHeader
                     title={isCompression ? t.compressResultTitle : t.imageResultTitle}
-                    subtitle={`${imageResult.images.length} ${isCompression ? t.imagesCompressedCount : t.imagesGenerated}`}
+subtitle={isCompression
+                        ? t.imagesCompressedCount.replace('{{count}}', String(imageResult.images.length))
+                        : `${imageResult.images.length} ${t.imagesGenerated}`}
                     onBack={goBackInApp}
                     backLabel={t.back}
                     rightSlot={
@@ -3052,7 +3080,9 @@ export default function App() {
                                     <img
                                         src={item.url}
                                         alt={item.filename}
-                                        className="w-full h-full object-cover"
+                                        className="w-full h-full object-contain"
+                                        loading="lazy"
+                                        decoding="async"
                                     />
                                     <span className="absolute bottom-1.5 left-1.5 bg-black/75 text-white text-[10px] font-bold px-1.5 py-0.5 rounded">
                                         {isCompression
@@ -3073,20 +3103,11 @@ export default function App() {
                                     </p>
                                     <p className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
                                         {item.width} x {item.height}
-                                        {item.originalSize && item.size && item.originalSize > 0
-                                            ? ` · ${t.sizeReduced.replace(
-                                                  '{{percent}}',
-                                                  String(
-                                                      Math.max(
-                                                          0,
-                                                          Math.round(
-                                                              (1 - item.size / item.originalSize) *
-                                                                  100
-                                                          )
-                                                      )
-                                                  )
-                                              )}`
-                                            : ''}
+                                    </p>
+                                    <p className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                                        {getCompressionSizeText(item.originalSize, item.size,
+                                            (key, percent) => t[key].replace('{{percent}}', String(percent))
+                                        )}
                                     </p>
                                     <div className="grid grid-cols-2 gap-1.5 mt-1">
                                         <button

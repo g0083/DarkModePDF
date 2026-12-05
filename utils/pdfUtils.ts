@@ -10,6 +10,9 @@ import {
 
 import { manipulateAsync, SaveFormat } from 'expo-image-manipulator';
 import { Image, NativeModules } from 'react-native';
+import { getCompressionDimensions, sanitizeImagePrefix, validateImageBatch, validateImageBatchBytes } from '../shared/imageCompression';
+import type { ImageMaxSize } from '../shared/tokens';
+export type { ImageMaxSize } from '../shared/tokens';
 import PdfThumbnail from 'react-native-pdf-thumbnail';
 
 // Types for robust error handling
@@ -719,8 +722,7 @@ export const rotatePdf = async (
 
 export type ImageExportFormat = 'jpeg' | 'png' | 'webp';
 export type ImageExportDpi = 100 | 150 | 200 | 300;
-/** Maximum long-edge of a compressed image in px. 0 keeps the original size. */
-export type ImageMaxSize = 0 | 500 | 1000 | 2000;
+
 
 interface NativePdfPageRenderer {
     getPageCount?: (filePath: string) => Promise<number>;
@@ -811,36 +813,30 @@ export const compressImages = async (
             return { success: false, error: 'No images selected for compression.' };
         }
 
+        validateImageBatch(uris.map(() => 0));
+        const sourceInfos = await Promise.all(uris.map((uri) => FileSystem.getInfoAsync(uri)));
+        validateImageBatch(sourceInfos.map((info) => info.exists ? info.size || 0 : 0));
         const clampedQuality = Math.min(100, Math.max(10, Math.round(quality)));
-        let activeMeta = FORMAT_META[format] || FORMAT_META.jpeg;
-        const cleanBase =
-            baseFilename
-                .replace(/\.(pdf|jpe?g|png|webp)$/i, '')
-                .replace(/[/\\:*?"<>|\x00-\x1f]/g, '_')
-                .trim() || 'image';
+        const activeMeta = FORMAT_META[format] || FORMAT_META.jpeg;
+        const cleanBase = sanitizeImagePrefix(baseFilename);
 
         outputDir = `${FileSystem.documentDirectory}compressed_images_${Date.now()}_${Math.random().toString(36).slice(2, 6)}/`;
         await FileSystem.makeDirectoryAsync(outputDir, { intermediates: true });
 
         const images: GeneratedImageItem[] = [];
+        let totalOutputBytes = 0;
         for (let i = 0; i < uris.length; i++) {
             if (onProgress) onProgress(i + 1, uris.length);
             const uri = uris[i];
 
-            const sourceInfo = await FileSystem.getInfoAsync(uri);
+            const sourceInfo = sourceInfos[i];
             const originalSize = sourceInfo.exists ? sourceInfo.size || 0 : 0;
 
-            let dimensions = { width: 0, height: 0 };
-            try {
-                dimensions = await getLocalImageSize(uri);
-            } catch {
-                // Some content URIs do not expose dimensions; keep the original size.
-            }
-            const longEdge = Math.max(dimensions.width, dimensions.height);
-            const resizeActions =
-                maxSize > 0 && longEdge > maxSize
-                    ? [{ resize: { width: Math.max(1, Math.round((dimensions.width * maxSize) / longEdge)) } }]
-                    : [];
+            const dimensions = await getLocalImageSize(uri);
+            const target = getCompressionDimensions(dimensions.width, dimensions.height, maxSize);
+            const resizeActions = target.width !== dimensions.width || target.height !== dimensions.height
+                ? [{ resize: target }]
+                : [];
 
             let manipulated;
             try {
@@ -849,26 +845,24 @@ export const compressImages = async (
                     compress: format === 'png' ? 1 : clampedQuality / 100,
                 });
             } catch (error) {
-                // WebP encoding is not available on every OS version - fall back to JPEG.
-                if (format === 'webp') {
-                    activeMeta = FORMAT_META.jpeg;
-                    manipulated = await manipulateAsync(uri, resizeActions, {
-                        format: SaveFormat.JPEG,
-                        compress: clampedQuality / 100,
-                    });
-                } else {
-                    throw error;
-                }
+                // Never silently switch codecs: JPEG would also discard transparency.
+                if (format === 'webp') throw new Error('IMAGE_FORMAT_UNSUPPORTED');
+                throw error;
             }
 
             const filename = `${cleanBase}_${i + 1}.${activeMeta.ext}`;
             const finalUri = outputDir + filename;
-            await FileSystem.copyAsync({ from: manipulated.uri, to: finalUri });
-            if (manipulated.uri !== finalUri) {
-                FileSystem.deleteAsync(manipulated.uri, { idempotent: true }).catch(() => {});
+            try {
+                await FileSystem.copyAsync({ from: manipulated.uri, to: finalUri });
+            } finally {
+                if (manipulated.uri !== finalUri) {
+                    await FileSystem.deleteAsync(manipulated.uri, { idempotent: true }).catch(() => {});
+                }
             }
 
             const outputInfo = await FileSystem.getInfoAsync(finalUri);
+            totalOutputBytes += outputInfo.exists ? outputInfo.size || 0 : 0;
+            validateImageBatchBytes(totalOutputBytes);
             images.push({
                 pageNumber: i + 1,
                 uri: finalUri,
@@ -876,8 +870,7 @@ export const compressImages = async (
                 mimeType: activeMeta.mimeType,
                 width: manipulated.width,
                 height: manipulated.height,
-                format: activeMeta.ext === 'jpg' ? 'jpeg' : format,
-                label: decodeURIComponent(uri.split('/').pop() || filename),
+                format,
                 originalSize,
                 size: outputInfo.exists ? outputInfo.size || 0 : 0,
             });

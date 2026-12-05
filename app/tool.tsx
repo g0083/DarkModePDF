@@ -49,6 +49,7 @@ import {
     unlockPdf,
 } from '../utils/pdfUtils';
 import { SettingsStorage, writeImageManifest } from '../utils/settingsStorage';
+import { getCompressionErrorKey, validateImageBatch } from '../shared/imageCompression';
 
 const SCREEN_WIDTH = Dimensions.get('window').width;
 
@@ -70,6 +71,7 @@ export default function ToolScreen() {
     const [selectedFiles, setSelectedFiles] = useState<DocumentPicker.DocumentPickerAsset[]>([]);
     const [outputFilename, setOutputFilename] = useState<string>('');
     const [isProcessing, setIsProcessing] = useState<boolean>(false);
+    const processingRef = useRef(false);
     const [status, setStatus] = useState<string>('');
 
     // Specific options
@@ -187,9 +189,24 @@ export default function ToolScreen() {
         files: DocumentPicker.DocumentPickerAsset[],
         replaceExisting: boolean = false
     ) => {
-        if (files.length === 0) return;
+        if (files.length === 0 || processingRef.current) return;
+        setStatus('');
 
-        if (toolId === 'merge') {
+        if (toolId === 'imagecompress') {
+            const combined = (replaceExisting ? files : [...selectedFiles, ...files]).filter(
+                (file, index, all) => all.findIndex((other) =>
+                    other.name === file.name && other.size === file.size
+                ) === index
+            );
+            try {
+                validateImageBatch(combined.map((file) => file.size || 0));
+            } catch (error) {
+                Alert.alert(t('error'), t(getCompressionErrorKey((error as Error).message)));
+                return;
+            }
+            setSelectedFiles(combined);
+            if (replaceExisting || selectedFiles.length === 0) updateOutputFilename(combined[0].name);
+        } else if (toolId === 'merge') {
             const uniqueFiles = files.map((f) => ({ ...f }));
             const combined = replaceExisting ? uniqueFiles : [...selectedFiles, ...uniqueFiles];
             setSelectedFiles(combined);
@@ -380,6 +397,7 @@ export default function ToolScreen() {
     };
 
     const pickDocument = async (replaceExisting: boolean = false) => {
+        if (isProcessing || processingRef.current) return;
         try {
             const isMultiple =
                 toolId === 'merge' || toolId === 'darkmode' || toolId === 'imagecompress';
@@ -453,6 +471,16 @@ export default function ToolScreen() {
     };
 
     const handleExecute = async () => {
+        if (processingRef.current || isProcessing) return;
+        processingRef.current = true;
+        try {
+            await executeTool();
+        } finally {
+            processingRef.current = false;
+        }
+    };
+
+    const executeTool = async () => {
         if (selectedFiles.length === 0) {
             Alert.alert(t('error'), t('noFileSelected'));
             return;
@@ -509,6 +537,7 @@ export default function ToolScreen() {
                             mode: conversionMode,
                             path: imgResult.images[0].uri,
                             tool: 'imagecompress',
+                            size: imgResult.images.reduce((sum, image) => sum + (image.size || 0), 0),
                             fileType: 'image',
                             imagesManifestPath: manifestUri,
                             imageCount: imgResult.images.length,
@@ -529,7 +558,7 @@ export default function ToolScreen() {
                             });
                         }, 100);
                     } else {
-                        const errMsg = imgResult.error || 'Image compression failed';
+                        const errMsg = t(getCompressionErrorKey(imgResult.error || ''));
                         setStatus(t('error') + ': ' + errMsg);
                         Alert.alert(t('error'), errMsg);
                         setIsProcessing(false);
@@ -847,7 +876,7 @@ export default function ToolScreen() {
                             </Text>
                         </Pressable>
                     ) : (
-                        <View style={styles.activeContentContainer}>
+                        <View style={styles.activeContentContainer} pointerEvents={isProcessing ? 'none' : 'auto'}>
                             {toolId === 'merge' ? (
                                 <View style={styles.sectionStack}>
                                     <View style={styles.sectionHeaderRow}>
@@ -1774,11 +1803,14 @@ export default function ToolScreen() {
                                                     { color: theme.text },
                                                 ]}
                                             >
-                                                {t('changeFile')}
+                                                {t('addMoreImages')}
                                             </Text>
                                         </Pressable>
                                     </View>
 
+                                    <Text style={[styles.fieldHint, { color: theme.textMuted }]}>
+                                        {t('compressionHint')}
+                                    </Text>
                                     <View style={styles.optionBlock}>
                                         {selectedFiles.map((file, idx) => (
                                             <View
@@ -1828,6 +1860,16 @@ export default function ToolScreen() {
                                                             </Text>
                                                         )}
                                                     </View>
+                                                    <Pressable
+                                                        onPress={() => removeFile(idx)}
+                                                        disabled={isProcessing}
+                                                        accessibilityRole="button"
+                                                        accessibilityLabel={t('deleteItem') + ' ' + file.name}
+                                                        hitSlop={8}
+                                                        style={[styles.smallIconBtn, { backgroundColor: theme.surfaceElevated }]}
+                                                    >
+                                                        <Ionicons name="close" size={18} color={theme.textMuted} />
+                                                    </Pressable>
                                                 </View>
                                             </View>
                                         ))}
@@ -1971,12 +2013,9 @@ export default function ToolScreen() {
                                         <Text
                                             style={[styles.fieldHint, { color: theme.textMuted }]}
                                         >
-                                            {t('maxSizeHint', {
-                                                size:
-                                                    imageMaxSize === 0
-                                                        ? t('maxSizeOriginal')
-                                                        : `${imageMaxSize} px`,
-                                            })}
+                                            {imageMaxSize === 0
+                                                ? t('maxSizeOriginalHint')
+                                                : t('maxSizeHint', { size: `${imageMaxSize} px` })}
                                         </Text>
                                     </View>
 

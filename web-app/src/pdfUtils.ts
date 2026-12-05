@@ -10,6 +10,7 @@ import {
     type CoreProgressCallback,
 } from '../../shared/pdfCore';
 import type { ImageExportDpi, ImageExportFormat, ImageMaxSize } from '../../shared/tokens';
+import { getCompressionDimensions, sanitizeImagePrefix, validateImageBatch, validateImageBatchBytes } from '../../shared/imageCompression';
 
 export type ProgressCallback = CoreProgressCallback;
 
@@ -396,8 +397,10 @@ export async function compressImagesWeb(
 
         const requestedMime =
             format === 'png' ? 'image/png' : format === 'webp' ? 'image/webp' : 'image/jpeg';
-        const cleanPrefix = (outputPrefix || 'image').replace(/\.(jpe?g|png|webp)$/i, '');
+        validateImageBatch(files.map((file) => file.size));
+        const cleanPrefix = sanitizeImagePrefix(outputPrefix);
         const normalizedQuality = Math.max(0.1, Math.min(1, quality / 100));
+        let totalOutputBytes = 0;
 
         const canvas = document.createElement('canvas');
         const ctx = canvas.getContext('2d');
@@ -414,12 +417,7 @@ export async function compressImagesWeb(
                     throw new Error(`Invalid image dimensions: ${file.name}`);
                 }
 
-                let scale =
-                    maxSize > 0 ? Math.min(1, maxSize / Math.max(naturalWidth, naturalHeight)) : 1;
-                scale = clampScaleForCanvas(naturalWidth, naturalHeight, scale);
-
-                const width = Math.max(1, Math.round(naturalWidth * scale));
-                const height = Math.max(1, Math.round(naturalHeight * scale));
+                const { width, height } = getCompressionDimensions(naturalWidth, naturalHeight, maxSize);
                 canvas.width = width;
                 canvas.height = height;
 
@@ -440,6 +438,9 @@ export async function compressImagesWeb(
                 });
 
                 const actualMime = blob.type || requestedMime;
+                if (actualMime !== requestedMime) throw new Error('IMAGE_FORMAT_UNSUPPORTED');
+                totalOutputBytes += blob.size;
+                validateImageBatchBytes(totalOutputBytes);
                 const ext =
                     actualMime === 'image/png'
                         ? 'png'
@@ -461,6 +462,9 @@ export async function compressImagesWeb(
                 });
             } finally {
                 revoke();
+                // Release the pixel buffer between images rather than retaining it until GC.
+                canvas.width = 0;
+                canvas.height = 0;
             }
         }
 

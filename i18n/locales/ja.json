@@ -184,5 +184,17 @@
     "maxSizeHint": "長辺を {{size}} に縮小します（元のサイズより小さい場合のみ）",
     "compressResultTitle": "画像圧縮完了",
     "imagesCompressedCount": "{{count}}枚の画像を圧縮しました",
-    "sizeReduced": "{{percent}}% 削減"
+    "sizeReduced": "{{percent}}% 削減",
+    "sizeIncreased": "{{percent}}% 増加",
+    "sizeUnchanged": "容量の変化なし",
+    "compressionHint": "JPEG・PNG・WebP対応。最大50枚、1枚30MB・6400万画素、入力／出力は各合計100MBまで。「元のサイズ」も長辺4096px・1600万画素以内に縮小します。容量が増える場合もあります。PNGでは品質を変更できません。",
+    "compressionBatchBytesLimit": "入力または出力の合計が100MBを超えています。画像を少なくするか、解像度を下げてください。",
+    "compressionBatchLimit": "画像は1〜50枚を選択してください。",
+    "compressionFileLimit": "画像は1枚30MB以下にしてください。",
+    "compressionPixelLimit": "6400万画素を超える画像は処理できません。",
+    "compressionInvalidImage": "画像の読み込みに失敗しました。対応形式の画像を選び直してください。",
+    "compressionUnsupported": "この端末では選択した形式で保存できません。JPEGまたはPNGを選択してください。",
+    "compressionRejected": "JPEG・PNG・WebPの画像を選択してください。",
+    "maxSizeOriginalHint": "元の解像度を維持します（安全上の上限内）。",
+    "addMoreImages": "画像を追加"
 }

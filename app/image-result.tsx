@@ -26,6 +26,7 @@ import { useAppTheme } from '../theme/ThemeContext';
 import { iconSize, radius, spacing } from '../theme/tokens';
 import { uint8ArrayToBinaryString } from '../shared/pdfCore';
 import { createZipArchive } from '../shared/zipUtils';
+import { getCompressionSizeText, getImageFormatLabel } from '../shared/imageCompression';
 import type { GeneratedImageItem, ImageExportFormat } from '../utils/pdfUtils';
 import { readImageManifest } from '../utils/settingsStorage';
 
@@ -77,8 +78,12 @@ export default function ImageResultScreen() {
     const [previewIndex, setPreviewIndex] = useState<number | null>(null);
     const [isSaving, setIsSaving] = useState(false);
 
-    const formatBadgeText =
-        format === 'png' ? 'PNG' : `${format.toUpperCase()} ${quality}%`;
+    const actualFormats = [...new Set(images.map((image) => getImageFormatLabel(image.mimeType)))];
+    const formatBadgeText = actualFormats.length === 0
+        ? format.toUpperCase()
+        : actualFormats.length === 1 && actualFormats[0] !== 'PNG'
+          ? `${actualFormats[0]} ${quality}%`
+          : actualFormats.join(' / ');
 
     const handleBack = useCallback(() => {
         if (previewIndex !== null) {
@@ -311,7 +316,7 @@ export default function ImageResultScreen() {
                                 <Image
                                     source={{ uri: item.uri }}
                                     style={styles.thumbImage}
-                                    resizeMode="cover"
+                                    resizeMode="contain"
                                 />
                                 <View style={styles.pageBadge}>
                                     <Text style={styles.pageBadgeText}>
@@ -334,16 +339,11 @@ export default function ImageResultScreen() {
                                 </Text>
                                 <Text style={[styles.cardDims, { color: theme.textMuted }]}>
                                     {item.width} x {item.height}
-                                    {item.originalSize && item.size && item.originalSize > 0
-                                        ? ` · ${t('sizeReduced', {
-                                              percent: Math.max(
-                                                  0,
-                                                  Math.round(
-                                                      (1 - item.size / item.originalSize) * 100
-                                                  )
-                                              ),
-                                          })}`
-                                        : ''}
+                                </Text>
+                                <Text style={[styles.cardDims, { color: theme.textMuted }]}>
+                                    {getCompressionSizeText(item.originalSize, item.size,
+                                        (key, percent) => t(key, { percent })
+                                    )}
                                 </Text>
                                 <View style={styles.cardActions}>
                                     <Pressable
